@@ -4,6 +4,7 @@
 import { diagnose, lastError, snapshotProblem } from '../core/packages/remedies';
 import { buildPlan, isIds, isPackagesRequest, needsRoot, planSize, recommended, type Plan } from '../core/packages/plan';
 import { createProgress, type LaneState, type ProgressView } from '../core/packages/progress';
+import { type HealthReport, type RepairOutcome, type RepairPlan } from '../core/packages/health';
 import { explainHook, warningKey } from '../core/packages/warnings';
 import type { Activity } from './packagesActivity';
 import { stripAnsi } from '../core/packages/parse';
@@ -24,6 +25,9 @@ export interface PackagesDeps {
   /** Simulation du retrait de paquets inutilisés ; un texte : pourquoi il est impossible. */
   dropPlan(names: readonly string[]): Promise<DropPlan | string>;
   confirmDrop(plan: DropPlan): Promise<boolean>;
+  /** Examen de santé, lecture seule ; `updates` : paquets de l'AUR dont une mise à jour attend. */
+  examine(updates: ReadonlySet<string>): Promise<HealthReport>;
+  confirmRepair(plan: RepairPlan): Promise<boolean>;
   openSession(signal: AbortSignal): Promise<SessionOpening>;
   elevator(o: { helperPid: () => number | null; overwrite: () => readonly string[]; run: (x: ElevatedOrder) => Promise<number | null>; onRefused: (argv: string[]) => void }): Elevator;
   helper(): { name: AurHelper; path: string } | null;
@@ -84,6 +88,7 @@ export function createPackages(d: PackagesDeps) {
   let phase: PackagesView['phase'] = 'idle';
   let check: PackagesCheck | null = null;
   let last: RunSummary | null = null;
+  let health: HealthReport | null = null;
   let problem: Problem | null = null;
   let fixing: string | null = null;
   let answer: ((yes: boolean) => void) | null = null;
@@ -93,11 +98,11 @@ export function createPackages(d: PackagesDeps) {
   let elevator: Elevator | null = null;
   let progress: ReturnType<typeof createProgress> | null = null;
 
-  const view = (): PackagesView => ({ phase, problem, fixing, check, last });
+  const view = (): PackagesView => ({ phase, problem, fixing, check, last, health });
   const publish = () => d.onView(view());
 
   async function refresh(): Promise<PackagesCheck> {
-    if (phase === 'auth' || phase === 'running' || phase === 'removing') {
+    if (phase === 'auth' || phase === 'running' || phase === 'removing' || phase === 'repairing') {
       if (check) return check;
       throw new Error('Une mise à jour est en cours.');
     }
@@ -106,11 +111,23 @@ export function createPackages(d: PackagesDeps) {
     publish();
     checking = d.check();
     try {
-      return (check = await checking);
+      check = await checking;
+      void inspect();
+      return check;
     } finally {
       checking = null;
       if (phase === 'checking') phase = 'idle';
       publish();
+    }
+  }
+
+  /** Examen de santé ; un échec garde le précédent. */
+  async function inspect(): Promise<void> {
+    try {
+      health = await d.examine(new Set(check?.sources.aur.updates.map((u) => u.name)));
+      publish();
+    } catch {
+      // outil absent ou illisible : la page reste utilisable
     }
   }
 
@@ -564,6 +581,51 @@ export function createPackages(d: PackagesDeps) {
     if (out.done) void refresh().catch(() => {});
     return out;
   }
+  /** Réparation de problèmes du dernier examen ; seuls ceux qui ont disparu à l'examen suivant comptent comme réparés. */
+  async function repair(ids: unknown): Promise<RepairOutcome> {
+    if (!isIds(ids) || !ids.length) throw new Error('Demande refusée');
+    const no = (message: string | null): RepairOutcome => ({ done: false, fixed: 0, message });
+    if (phase !== 'idle') return no(phase === 'checking' ? 'Vérification en cours : réessaie dans un instant.' : 'Une opération est déjà en cours.');
+    const wanted = [...new Set(ids)].map((id) => health?.items.find((i) => i.id === id));
+    if (wanted.some((i) => !i?.pkg || !i.action || i.action === 'update')) return no('L’examen a changé : actualise la vérification.');
+    const of = (a: string) => [...new Set(wanted.filter((i) => i!.action === a).map((i) => i!.pkg!))];
+    phase = 'auth';
+    publish();
+    let out: RepairOutcome;
+    try {
+      const drop = of('drop').length ? await d.dropPlan(of('drop')) : null;
+      const plan: RepairPlan | null = typeof drop === 'string' ? null : { reinstall: of('reinstall'), install: of('install'), drop };
+      const o = !plan || !(await d.confirmRepair(plan)) ? null : await d.openSession(new AbortController().signal);
+      if (!plan) out = no(drop as string);
+      else if (!o) out = no(null);
+      else if (!o.ok) out = no(o.message);
+      else {
+        session = o.session;
+        phase = 'repairing';
+        publish();
+        const lines: string[] = [];
+        const errors: string[] = [];
+        for (const [verb, names] of [['reinstall', plan.reinstall], ['aur-deps', plan.install], ['aur-drop', plan.drop?.targets ?? []]] as const) {
+          if (!names.length) continue;
+          const from = lines.length;
+          const code = await session.run(verb, names, { line: (l) => lines.push(l) });
+          if (code !== 0) errors.push(code === SESSION_CODES.locked ? 'Un autre gestionnaire de paquets travaille.' : lastError(lines.slice(from).join('\n')) || 'La session administrateur s’est arrêtée.');
+        }
+        await inspect();
+        const left = new Set(health?.items.map((i) => i.id));
+        const fixed = wanted.filter((i) => !left.has(i!.id)).length;
+        out = { done: fixed === wanted.length, fixed, message: fixed === wanted.length ? null : errors[0] ?? 'Le problème est toujours là après la réparation.' };
+      }
+    } catch (e) {
+      out = no((e as Error).message);
+    }
+    session?.end();
+    session = null;
+    phase = 'idle';
+    publish();
+    if (out.fixed) void refresh().catch(() => {});
+    return out;
+  }
   async function dropNow(names: string[], no: (m: string | null) => DropOutcome): Promise<DropOutcome> {
     const plan = await d.dropPlan(names);
     if (typeof plan === 'string') return no(plan);
@@ -585,8 +647,9 @@ export function createPackages(d: PackagesDeps) {
   return {
     view,
     drop,
+    repair,
     progress: () => progress?.view() ?? null,
-    busy: () => phase === 'auth' || phase === 'running' || phase === 'removing',
+    busy: () => phase === 'auth' || phase === 'running' || phase === 'removing' || phase === 'repairing',
     refresh,
     run,
     /** Réponse à la question en cours. */

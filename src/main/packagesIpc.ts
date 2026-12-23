@@ -7,6 +7,7 @@ import { release, uptime } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserWindow, IpcMain, MessageBoxOptions } from 'electron';
 import { historyView, type HistoryView, type RunRecord } from '../core/packages/history';
+import { repairConfirmation } from '../core/packages/health';
 import { parseInstalled } from '../core/packages/parse';
 import { dropConfirmation, planConfirmation } from '../core/packages/plan';
 import { seenBeforeBoot } from '../core/packages/warnings';
@@ -19,6 +20,7 @@ import { createPackages, type Packages, type PackagesDeps } from './packages';
 import { createActivity } from './packagesActivity';
 import { checkPackages, dropPlan, findHelper, preflight, realCheckDeps, runTool, toolEnv } from './packagesCheck';
 import { startElevator } from './packagesElevate';
+import { examine } from './packagesHealth';
 import { fakeDeps } from './packagesFake';
 import { SESSION_ARGV0, SESSION_SCRIPT, lineSplitter, openSession } from './packagesSession';
 
@@ -124,6 +126,11 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
       const c = dropConfirmation(plan, fmtKB(plan.packages.reduce((s, p) => s + p.sizeKB, 0)));
       return (await o.messageBox({ type: 'question', title: 'Paquets inutilisés', message: c.message, detail: c.detail, buttons: ['Annuler', c.confirm], defaultId: 0, cancelId: 0, noLink: true })) === 1;
     },
+    examine: (updates) => examine(checkDeps, updates),
+    confirmRepair: async (plan) => {
+      const c = repairConfirmation(plan, fmtKB(plan.drop?.packages.reduce((s, p) => s + p.sizeKB, 0) ?? 0));
+      return (await o.messageBox({ type: 'question', title: 'Santé du système', message: c.message, detail: c.detail, buttons: ['Annuler', c.confirm], defaultId: 0, cancelId: 0, noLink: true })) === 1;
+    },
     openSession: (signal) => openSession(spawnSession, signal),
     elevator: (x) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -169,6 +176,7 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
   o.ipcMain.handle('packages:check', () => pkgs.refresh());
   o.ipcMain.handle('packages:run', (_e, req: unknown) => pkgs.run(req));
   o.ipcMain.handle('packages:drop', (_e, ids: unknown) => pkgs.drop(ids));
+  o.ipcMain.handle('packages:repair', (_e, ids: unknown) => pkgs.repair(ids));
   o.ipcMain.handle('packages:answer', (_e, yes: unknown) => pkgs.answer(yes === true));
   o.ipcMain.handle('packages:history', async (_e, query: unknown): Promise<HistoryView> => {
     const text = (p: string) => readFile(p, 'utf8').catch(() => '');

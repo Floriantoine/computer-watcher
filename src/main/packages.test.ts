@@ -17,12 +17,16 @@ function setup(x: Partial<PackagesDeps> = {}) {
   const none = () => {
     throw new Error('non simulé');
   };
+  let asked: unknown = null;
   const base: PackagesDeps = {
     check: none, simulate: none, installed: none, openSession: none, elevator: none, helper: () => null, runUser: none, flatpak: '/usr/bin/flatpak', mirrorTool: () => null, kernelGone: () => false, activity: () => null, seenBeforeBoot: async () => null,
-    dropPlan: none, confirmDrop: async () => (seen.confirmed++, true), confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
+    examine: none, confirmRepair: async () => (seen.confirmed++, true), dropPlan: none, confirmDrop: async () => (seen.confirmed++, true), confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
     onView: (v) => {
       if (v.fixing) seen.fixing.push(v.fixing);
-      if (v.problem) {
+      // une même question peut être republiée (examen de santé terminé entre-temps)
+      const again = v.problem === asked;
+      asked = v.problem;
+      if (v.problem && !again) {
         seen.questions.push(v.problem.remedy!.id);
         setTimeout(() => pk.answer(false), 0);
       }
@@ -66,6 +70,37 @@ describe('retirer les paquets inutilisés', () => {
     const { pk } = setup({ openSession: async () => ({ ok: true, session: { alive: () => true, end() {}, cancel() {}, run } as unknown as RootSession }) });
     await pk.refresh();
     expect(await pk.drop(['gcc14-libs'])).toEqual({ done: false, message: expect.stringMatching(/Rien n’a été retiré.*could not satisfy/) });
+  });
+});
+
+describe('santé', () => {
+  const ready = async (x: Partial<PackagesDeps> = {}) => {
+    const s = setup(x);
+    await s.pk.refresh();
+    await vi.waitFor(() => expect(s.pk.view().health).not.toBeNull());
+    return s;
+  };
+  it('examinée après chaque vérification ; réparation en une confirmation et un mot de passe, revérifiée', async () => {
+    const { pk, seen } = await ready();
+    expect(await pk.repair(['deps:libei', 'libs:khotkeys'])).toEqual({ done: true, fixed: 2, message: null });
+    expect([seen.confirmed, seen.opened, pk.busy()]).toEqual([1, 1, false]);
+    expect(pk.view().health!.items.map((i) => i.kind)).not.toContain('deps');
+  });
+  it('refuse ce qui n’est pas réparable d’ici, un identifiant inconnu, une demande mal formée', async () => {
+    const { pk, seen } = await ready();
+    for (const id of ['service:mongodb.service', 'config', 'libs:tidal-hifi', 'deps:absent']) expect(await pk.repair([id])).toMatchObject({ done: false, fixed: 0 });
+    await expect(pk.repair([])).rejects.toThrow('refusée');
+    expect([seen.confirmed, seen.opened]).toEqual([0, 0]);
+  });
+  it('jamais annoncé réparé si l’examen suivant retrouve le problème', async () => {
+    const run = async (_v: string, _a: unknown, on: { line?: (l: string) => void } = {}) => (on.line?.('error: target not found: libei'), 71);
+    const { pk } = await ready({ openSession: async () => ({ ok: true, session: { alive: () => true, end() {}, cancel() {}, run } as unknown as RootSession }) });
+    expect(await pk.repair(['deps:libei'])).toEqual({ done: false, fixed: 0, message: expect.stringContaining('target not found') });
+  });
+  it('examen en échec : la page reste utilisable', async () => {
+    const { pk } = setup({ examine: async () => { throw new Error('illisible'); } });
+    await pk.refresh();
+    expect(pk.view()).toMatchObject({ phase: 'idle', health: null });
   });
 });
 

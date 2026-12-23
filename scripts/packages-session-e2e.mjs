@@ -77,6 +77,10 @@ try {
     writeFileSync(r.lock, '');
     const c = record();
     assert.equal(await o.session.run('aur-mark', ['asdeps', 'jq'], c.on), 0, c.log.lines.join('\n'));
+    // fichier effacé : le même paquet réinstallé
+    rmSync(join(r.root, 'usr/bin/jq'));
+    assert.equal(await o.session.run('reinstall', ['jq'], c.on), 0, c.log.lines.join('\n'));
+    assert.ok(existsSync(join(r.root, 'usr/bin/jq')));
     // paquet inutilisé retiré depuis la page
     assert.equal(await o.session.run('aur-drop', ['jq'], c.on), 0, c.log.lines.join('\n'));
     assert.doesNotMatch(r.q(), /^jq /m);

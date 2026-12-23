@@ -2,6 +2,7 @@
 // aucune authentification. Le scénario passe par les vrais chemins : blocage résolu, téléchargement coupé puis repris, tests d'un
 // paquet AUR en échec puis recompilé sans eux, clé inconnue (question posée à la fin).
 import type { PackagesCheck, PkgUpdate } from '../core/packages/types';
+import { configItems, depsItems, libsItems, serviceItems } from '../core/packages/health';
 import type { PackagesDeps } from './packages';
 import type { RootSession } from './packagesSession';
 
@@ -56,6 +57,7 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
     return c;
   };
   let networkCut = true;
+  const broken = new Set(['libei', 'khotkeys']);
   let packing: { doneKB: number; totalKB: number } | null = null;
   let cancelled = false;
 
@@ -117,8 +119,10 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
         return 0;
       }
       await wait(400);
-      if (verb === 'aur-drop') {
+      if (verb === 'aur-drop' || verb === 'aur-deps') {
         await wait(900);
+        for (const n of args) broken.delete(n);
+        if (verb === 'aur-deps') return 0;
         for (const n of [...args, 'libmpc']) versions.delete(n);
       }
       if (verb === 'snapshot') {
@@ -137,6 +141,21 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
     },
     simulate: async () => fakeCheck(0).preflight!,
     installed: async () => new Map(versions),
+    examine: async (updates) => {
+      await wait(300);
+      return {
+        at: Date.now(), checked: { packages: 1768, foreign: 45, services: true }, skipped: [],
+        items: [
+          ...(broken.has('libei') ? depsItems("error: missing 'libei' dependency for 'kwin'") : []),
+          ...libsItems([
+            ...(broken.has('khotkeys') ? [{ name: 'khotkeys', missing: ['libkworkspace5.so.5'], required: false, explicit: true, hasUpdate: false }] : []),
+            ...(updates.has('tidal-hifi') ? [{ name: 'tidal-hifi', missing: ['libavcodec.so.61'], required: false, explicit: true, hasUpdate: true }] : []),
+          ]),
+          ...serviceItems([{ unit: 'mongodb.service', user: false, description: 'MongoDB Database Server', status: 62 }]),
+          ...configItems(['/etc/default/grub.pacnew', '/etc/hosts.pacnew']),
+        ],
+      };
+    },
     dropPlan: async (names) => ({ targets: [...names], packages: [...names, 'libmpc'].map((name, i) => ({ name, sizeKB: 90_000 / (i + 1) })) }),
     openSession: async () => {
       await wait(700);

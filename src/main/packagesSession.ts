@@ -34,6 +34,7 @@ export const SESSION_CODES = { ok: 0, refused: 64, locked: 65, unavailable: 66, 
  * - `install <fichiers à remplacer|-> <0|1> <noms…>` : ces paquets officiels seulement (mise à jour partielle, demandée explicitement) ;
  * - `aur-files <0|1> <fichiers à remplacer|-> <paquets…>`, `aur-deps`, `aur-mark`, `aur-drop` : les quatre appels root de yay et paru, relayés par packagesElevate ;
  *   un fichier de paquet doit être un vrai fichier appartenant à l'utilisateur de la session ;
+ * - `reinstall <paquets…>` : paquets officiels dont des fichiers ont disparu, même version, base non rafraîchie ;
  * - `snapshot <timeshift|snapper>` : instantané du système avant l'installation ; `upgrade` et `install` reçoivent en plus <0|1> :
  *   à 1, le crochet d'instantané de pacman est sauté (échec déjà signalé, accord donné) ;
  * - `flatpak <ref>`, `flatpak-repair` ; `keyring`, `refresh-db`, `mirrors`, `clean-cache` : correctifs ; `cancel`, `end`.
@@ -310,6 +311,7 @@ while IFS= read -r line; do
     aur-deps) do_names "$target" -S --needed --asdeps -- "\${args[@]}" ;;
     aur-mark) do_aur_mark "\${args[@]}" ;;
     aur-drop) do_names "$name" -Rsu -- "\${args[@]}" ;;
+    reinstall) do_names "$name" -S -- "\${args[@]}" ;;
     flatpak) do_flatpak "\${args[@]}" ;;
     flatpak-repair) run_tool 0 0 "$flatpak" repair --system || (exit 71) ;;
     snapshot) do_snapshot "\${args[@]}" ;;
@@ -329,7 +331,7 @@ exit 0
 export const SESSION_SCRIPT = sessionScript(REAL_BINS);
 
 export type SessionVerb =
-  | 'upgrade' | 'install' | 'snapshot' | 'aur-files' | 'aur-deps' | 'aur-mark' | 'aur-drop' | 'flatpak' | 'flatpak-repair' | 'keyring' | 'refresh-db' | 'mirrors' | 'clean-cache';
+  | 'upgrade' | 'install' | 'reinstall' | 'snapshot' | 'aur-files' | 'aur-deps' | 'aur-mark' | 'aur-drop' | 'flatpak' | 'flatpak-repair' | 'keyring' | 'refresh-db' | 'mirrors' | 'clean-cache';
 export interface SessionHandlers {
   line?: (l: string) => void;
   phase?: (p: string) => void;

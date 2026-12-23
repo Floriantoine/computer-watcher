@@ -7,6 +7,8 @@ import { fakeCheck } from '../../../main/packagesFake';
 import { badgeCount, defaultOff, defaultSolutions, entryCounts, entryTitle, formatDays, formatElapsed, heroText, laneStep, measureText, monthLabel, quietText, requestFor, requestForOne, selection, snapshotText, summaryTitle, undecided, versionText } from '../packages';
 import { MonthBars } from './PackagesHistory';
 import { PackagesPage, PackagesSummary } from './PackagesPage';
+import { configItems, depsItems, libsItems } from '../../../core/packages/health';
+import { PackagesHealth } from './PackagesHealth';
 import { PackagesSteps } from './PackagesShow';
 import { NAV_TABS } from './TopNav';
 
@@ -34,7 +36,7 @@ describe('demandes', () => {
 describe('page', () => {
   it('cinquième onglet', () => expect(NAV_TABS[4].id).toBe('packages'));
   it('accueil : bouton unique, blocage, trois sections', () => {
-    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check, last: null } }));
+    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check, last: null, health: null } }));
     for (const t of ['Tout mettre à jour', 'un seul mot de passe', 'lib32-audit', 'Instantané'.toLowerCase(), 'data-source="pacman"', 'data-source="aur"', 'data-source="flatpak"']) expect(html).toContain(t);
   });
   it('seulement des paquets inutilisés : « à jour », et un bouton pour tout cocher plutôt qu’un bouton mort', () => {
@@ -43,7 +45,7 @@ describe('page', () => {
     });
     const unused = only((u) => !!u.orphan);
     expect(heroText(unused, 0)).toMatchObject({ title: 'Tout ce qui te sert est à jour', done: true });
-    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check: unused, last: null } }));
+    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check: unused, last: null, health: null } }));
     expect(html).toContain('data-testid="packages-pick-all"');
     expect(html).toMatch(/data-testid="packages-unused"[\s\S]*gcc14-libs est inutilisé[\s\S]*plus aucun paquet ne s’en sert[\s\S]*data-testid="packages-drop"/);
     expect(html.match(/aria-label="Retirer /g)).toHaveLength(1);
@@ -51,6 +53,15 @@ describe('page', () => {
     expect(heroText(unused, 1)).toEqual({ title: 'mise à jour prête', hint: null, done: false });
     expect(heroText(check, 0)).toMatchObject({ title: 'Rien de coché', done: false });
     expect(heroText(only(() => false), 0).title).toBe('Tout est à jour');
+  });
+  it('santé : réparation sûre cochée, retrait jamais, rappel de configuration non compté', () => {
+    const html = (items: ReturnType<typeof configItems>) => renderToStaticMarkup(createElement(PackagesHealth, { report: { at: 1, checked: { packages: 1768, foreign: 45, services: true }, skipped: [], items }, phase: 'idle', onRepair: () => {} }));
+    const sick = html([...depsItems("missing 'libei' dependency for 'kwin'"), ...libsItems([{ name: 'khotkeys', missing: ['liba.so.5'], required: false, explicit: true, hasUpdate: false }]), ...configItems(['/etc/a.pacnew'])]);
+    expect(sick).toMatch(/data-count="2"[\s\S]*Réparer la sélection \(1\)/);
+    expect(sick).toMatch(/checked=""\/> Installer[\s\S]*type="checkbox"\/> Retirer/);
+    const fine = html(configItems(['/etc/a.pacnew']));
+    expect(fine).toContain('Aucun problème trouvé');
+    expect(fine).not.toContain('packages-repair');
   });
   it('instantané : choix, automatique ou impossible', () => {
     expect([check, { ...check, snapshot: { tool: 'snapper' as const, auto: true } }, { ...check, snapshot: null }].map((c) => snapshotText(c).choice)).toEqual([true, false, false]);

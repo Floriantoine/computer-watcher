@@ -1,6 +1,8 @@
 // Page Paquets : mises à jour du système (dépôts officiels, AUR, Flatpak). Types partagés par le main, le preload et le
 // renderer ; aucune dépendance à Electron.
 
+import type { HealthReport } from './health';
+
 /** Sources, dans l'ordre d'exécution : le système d'abord (l'AUR se compile contre lui), Flatpak en dernier (indépendant). */
 export const PKG_SOURCES = ['pacman', 'aur', 'flatpak'] as const;
 export type PkgSource = (typeof PKG_SOURCES)[number];
@@ -157,7 +159,7 @@ export interface Problem {
 export interface DropPlan { targets: string[]; packages: { name: string; sizeKB: number }[] }
 export type DropOutcome = { done: true; removed: string[]; sizeKB: number } | { done: false; message: string | null };
 
-export type PackagesPhase = 'idle' | 'checking' | 'auth' | 'running' | 'removing';
+export type PackagesPhase = 'idle' | 'checking' | 'auth' | 'running' | 'removing' | 'repairing';
 export interface PackagesView {
   phase: PackagesPhase;
   /** Échec en attente d'une réponse (corriger ou passer) : la mise à jour est en pause. */
@@ -166,6 +168,8 @@ export interface PackagesView {
   fixing: string | null;
   check: PackagesCheck | null;
   last: RunSummary | null;
+  /** Dernier examen de santé (après chaque vérification). */
+  health: HealthReport | null;
 }
 
 export interface ConsoleLine { source: PkgSource; text: string }

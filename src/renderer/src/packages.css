@@ -49,6 +49,16 @@
 .pk-unused b { display: block; color: var(--text); font-weight: 600; }
 .pk-unused small { display: block; color: var(--label); font-size: 11.5px; }
 .pk-unused button { flex: none; display: inline-flex; align-items: center; gap: 7px; }
+.pk-count { margin-left: 6px; padding: 0 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.12); font-size: 11px; font-variant-numeric: tabular-nums; }
+.pk-health { list-style: none; margin: 0; padding: 0; }
+.pk-health li { display: flex; align-items: flex-start; gap: 13px; padding: 11px 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.045); }
+.pk-health li:last-child { border-bottom: none; }
+.pk-health li > svg { flex: none; margin-top: 2px; color: var(--amber); }
+.pk-health li.calm > svg { color: var(--label); }
+.pk-health li > span { flex: 1; min-width: 0; }
+.pk-health b { display: block; font-size: 13px; font-weight: 600; }
+.pk-health small { color: var(--label); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.pk-health .pk-all { flex: none; margin-top: 2px; color: var(--text-2); }
 .pk-rows { list-style: none; margin: 8px 0 0; padding: 0; max-height: 420px; overflow-y: auto; }
 .pk-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) 72px 26px 30px; gap: 10px; align-items: center; padding: 4px 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.045); }
 .pk-row:last-child { border-bottom: none; }

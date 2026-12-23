@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowUpCircle, Camera, CheckCircle2, ChevronDown, ChevronRight, Package, RefreshCw, RotateCcw, Trash2, TriangleAlert, Wrench } from 'lucide-react';
+import { healthCount } from '../../../core/packages/health';
 import type { ProgressView } from '../../../core/packages/progress';
 import { PKG_SOURCES, type ConsoleLine, type PackagesCheck, type PackagesRequest, type PackagesView, type PkgSource, type PkgUpdate, type RunSummary } from '../../../core/packages/types';
 import { formatAge, formatKB } from '../format';
 import { STALE_MS, SOURCE_HINTS, SOURCE_LABELS, defaultOff, defaultSolutions, formatElapsed, heroText, matches, requestFor, requestForOne, selection, snapshotText, solutionText, summaryTitle, undecided, versionText, type Solutions } from '../packages';
 import { ipcErrorMessage } from '../viewModel';
+import { PackagesHealth } from './PackagesHealth';
 import { PackagesHistory } from './PackagesHistory';
 import { PackagesShow } from './PackagesShow';
 import '../packages.css';
@@ -181,7 +183,7 @@ export function PackagesPage({ view, onToast }: Props) {
   const [solutions, setSolutions] = useState<Solutions>(() => (view?.check ? defaultSolutions(view.check) : {}));
   const [query, setQuery] = useState('');
   const [snapshot, setSnapshot] = useState(true);
-  const [tab, setTab] = useState<'updates' | 'history'>('updates');
+  const [tab, setTab] = useState<'updates' | 'health' | 'history'>('updates');
   const [closed, setClosed] = useState<number | null>(null);
   const check = view?.check ?? null;
   const phase = view?.phase ?? 'idle';
@@ -223,6 +225,15 @@ export function PackagesPage({ view, onToast }: Props) {
       (e: unknown) => onToast?.(ipcErrorMessage(e), 'error'),
     );
   };
+  const repair = (ids: string[]) => {
+    window.procWatch.packages.repair(ids).then(
+      (o) => {
+        if (o.done) onToast?.(`${o.fixed} problème${o.fixed > 1 ? 's' : ''} réparé${o.fixed > 1 ? 's' : ''}, vérifié${o.fixed > 1 ? 's' : ''} après coup.`, 'info');
+        else if (o.message) onToast?.(`${o.fixed ? `${o.fixed} réparé${o.fixed > 1 ? 's' : ''}, mais pas tout : ` : ''}${o.message}`, 'error');
+      },
+      (e: unknown) => onToast?.(ipcErrorMessage(e), 'error'),
+    );
+  };
   const toggle = (id: string) => setOff((s) => {
     const n = new Set(s);
     if (!n.delete(id)) n.add(id);
@@ -236,6 +247,7 @@ export function PackagesPage({ view, onToast }: Props) {
   });
 
   const running = phase === 'running';
+  const sick = healthCount(view?.health ?? null);
   const sel = check ? selection(check, off) : { count: 0, sizeKB: 0 };
   const total = check ? PKG_SOURCES.reduce((n, s) => n + check.sources[s].updates.length, 0) : 0;
   const hero = check && heroText(check, sel.count);
@@ -253,6 +265,9 @@ export function PackagesPage({ view, onToast }: Props) {
         {!running && (
           <div className="view-toggle pk-tabs" role="tablist">
             <button role="tab" aria-selected={tab === 'updates'} className={tab === 'updates' ? 'active' : ''} onClick={() => setTab('updates')}>Mises à jour</button>
+            <button role="tab" aria-selected={tab === 'health'} className={tab === 'health' ? 'active' : ''} data-testid="packages-tab-health" onClick={() => setTab('health')}>
+              Santé{sick > 0 && <span className="pk-count">{sick}</span>}
+            </button>
             <button role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} data-testid="packages-tab-history" onClick={() => setTab('history')}>Historique</button>
           </div>
         )}
@@ -266,6 +281,7 @@ export function PackagesPage({ view, onToast }: Props) {
           <PackagesShow progress={progress} problem={view!.problem} fixing={view!.fixing} lines={lines} onAnswer={(y) => void window.procWatch.packages.answer(y)} onCancel={() => void window.procWatch.packages.cancel()} />
         )}
         {!running && tab === 'history' && <PackagesHistory />}
+        {!running && tab === 'health' && <PackagesHealth report={view?.health ?? null} phase={phase} onRepair={repair} />}
         {!running && tab === 'updates' && last && <PackagesSummary s={last} onClose={() => setClosed(last.at)} />}
         {!running && tab === 'updates' && !check && <div className="chart-empty">{phase === 'checking' || view === null ? 'Vérification des mises à jour…' : 'Aucune vérification pour l’instant.'}</div>}
         {!running && tab === 'updates' && check && (
