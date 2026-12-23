@@ -1,15 +1,16 @@
 // Partie administrateur du ménage (cache de paquets, journaux, éléments de la corbeille créés par root) : un seul pkexec d'un
 // script figé pour tout le ménage, donc un seul mot de passe.
-// `pkexec /usr/bin/bash -c SCRIPT computer-watcher-disk [pkg-cache] [journal] [trash <nom>…]` : aucun chemin en argument. La
+// `pkexec /usr/bin/bash -c SCRIPT computer-watcher-disk [pkg-cache[:installed|:one]] [journal] [trash <nom>…]` : aucun chemin en argument. La
 // corbeille est passée ouverte, sur l'entrée standard ; les noms sont ceux d'éléments qui s'y trouvent directement.
 import { spawn } from 'node:child_process';
 import { cleanEnv } from '../core/childEnv';
+import { isPkgKeep, type PkgKeep } from '../core/disk/families';
 import { PKEXEC } from './earlyoom';
 
 export type RootAction = 'pkg-cache' | 'journal';
 export const ROOT_ACTIONS: readonly RootAction[] = ['pkg-cache', 'journal'];
 /** Une demande : tout ce qui a besoin de l'administrateur dans un même ménage. `trash.fd` : dossier `Trash/files` ouvert. */
-export interface RootRequest { actions: readonly RootAction[]; trash?: { fd: number; names: readonly string[] } }
+export interface RootRequest { actions: readonly RootAction[]; pkgKeep?: PkgKeep; trash?: { fd: number; names: readonly string[] } }
 export interface RootOutcome { ok: boolean; cancelled: boolean; error?: string }
 export type RootResults = Partial<Record<RootAction | 'trash', RootOutcome>>;
 const isRootAction = (v: unknown): v is RootAction => typeof v === 'string' && (ROOT_ACTIONS as readonly string[]).includes(v);
@@ -26,7 +27,8 @@ for (const p of Object.values(REAL_BINS)) if (!/^\/[A-Za-z0-9/_.-]+$/.test(p)) t
  * Script root figé. Arguments comparés à l'identique, tous vérifiés avant d'agir ; tout le reste est constant. Environnement
  * vidé pour les outils (`env -i`), PATH et locale fixés, /etc/os-release lu ligne à ligne (jamais exécuté).
  * - pkg-cache : distribution de la famille Arch (ID / ID_LIKE), ou pacman seul présent → `paccache -rk2` (65 si paccache,
- *   du paquet pacman-contrib, manque) ; famille Debian, ou apt-get seul présent → `apt-get clean` ; sinon 66 ;
+ *   du paquet pacman-contrib, manque) ; `:installed` retire en plus tout des paquets désinstallés (`-ruk0`), `:one` aussi, en
+ *   ne gardant qu'une version des autres (`-rk1`) ; famille Debian, ou apt-get seul présent → `apt-get clean` ; sinon 66 ;
  * - journal : `journalctl --vacuum-size=500M` ;
  * - trash : `rm -rf --one-file-system` des seuls noms donnés, relatifs au dossier reçu ouvert sur l'entrée standard (le
  *   remplacer par un lien entre-temps ne change rien). 68 si ce n'est pas la corbeille de celui qui a demandé, 69 si un
@@ -46,11 +48,13 @@ journalctl=${b.journalctl}
 osrelease=${b.osRelease}
 actions=()
 names=()
+keep=
 (( $# >= 1 )) || exit 64
 while (( $# )); do
-  for a in "\${actions[@]}"; do [[ "$a" != "$1" ]] || exit 64; done
+  for a in "\${actions[@]}"; do [[ "$a" != "\${1%%:*}" ]] || exit 64; done
   case "$1" in
-    pkg-cache|journal) actions+=("$1"); shift ;;
+    pkg-cache|pkg-cache:installed|pkg-cache:one) actions+=(pkg-cache); keep=\${1#pkg-cache}; shift ;;
+    journal) actions+=(journal); shift ;;
     trash)
       actions+=(trash)
       shift
@@ -90,7 +94,8 @@ do_pkg_cache() {
   fi
   if (( arch == 1 && debian == 0 )) && [[ -x "$pacman" ]]; then
     [[ -x "$paccache" ]] || exit 65
-    run "$paccache" -rk2
+    if [[ "$keep" == :one ]]; then run "$paccache" -rk1; else run "$paccache" -rk2; fi || exit $?
+    [[ -z "$keep" ]] || run "$paccache" -ruk0
     exit $?
   fi
   if (( debian == 1 && arch == 0 )) && [[ -x "$aptget" ]]; then
@@ -125,7 +130,7 @@ export const DISK_ROOT_SCRIPT = diskRootScript(REAL_BINS);
 export const DISK_ROOT_ARGV0 = 'computer-watcher-disk';
 
 export function diskRootArgv(req: RootRequest): string[] {
-  return ['/usr/bin/bash', '-c', DISK_ROOT_SCRIPT, DISK_ROOT_ARGV0, ...req.actions, ...(req.trash ? ['trash', ...req.trash.names] : [])];
+  return ['/usr/bin/bash', '-c', DISK_ROOT_SCRIPT, DISK_ROOT_ARGV0, ...req.actions.map((a) => (a === 'pkg-cache' && req.pkgKeep && req.pkgKeep !== 'two' ? `${a}:${req.pkgKeep}` : a)), ...(req.trash ? ['trash', ...req.trash.names] : [])];
 }
 
 /** Délai : saisie du mot de passe et suppression de gros dossiers comprises. */
@@ -168,7 +173,7 @@ export async function runDiskRoot(req: RootRequest, run: RootRun): Promise<RootR
   const steps = [...req.actions, ...(req.trash ? (['trash'] as const) : [])];
   const all = (o: RootOutcome): RootResults => Object.fromEntries(steps.map((s) => [s, o]));
   if (!steps.length) return {};
-  if (!req.actions.every(isRootAction) || new Set(req.actions).size !== req.actions.length) return all({ ok: false, cancelled: false, error: 'action refusée' });
+  if (!req.actions.every(isRootAction) || new Set(req.actions).size !== req.actions.length || (req.pkgKeep !== undefined && !isPkgKeep(req.pkgKeep))) return all({ ok: false, cancelled: false, error: 'action refusée' });
   let r: Awaited<ReturnType<RootRun>>;
   try {
     r = await run(PKEXEC, diskRootArgv(req), { timeout: ROOT_TIMEOUT_MS, ...(req.trash ? { stdin: req.trash.fd } : {}) });
@@ -198,7 +203,7 @@ export function diskRootRunner(env: NodeJS.ProcessEnv, isPackaged: boolean): { f
     run: async (_cmd, args) => {
       const asked = args.slice(args.indexOf(DISK_ROOT_ARGV0) + 1);
       const end = asked.indexOf('trash');
-      return { code: 0, stdout: (end < 0 ? asked : asked.slice(0, end + 1)).map((a) => `@@ ${a} 0 \n`).join(''), stderr: '' };
+      return { code: 0, stdout: (end < 0 ? asked : asked.slice(0, end + 1)).map((a) => `@@ ${a.split(':')[0]} 0 \n`).join(''), stderr: '' };
     },
   };
 }

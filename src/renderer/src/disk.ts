@@ -1,5 +1,5 @@
 // Page Disque (logique pure) : sélection des familles, liens soleil ↔ familles, fil d'Ariane, textes, géométrie du soleil.
-import { familyDef, isFamilyId, type FamilyDef, type FamilyId, type FamilyMeasure } from '../../core/disk/families';
+import { familyDef, isFamilyId, nothingText, PKG_KEEP_TEXT, PKG_KEEPS, type FamilyDef, type FamilyId, type FamilyMeasure, type PkgKeep } from '../../core/disk/families';
 import type { DockerAction, DockerActionView } from '../../core/disk/docker';
 import type { DiskCleanRequest, ExtrasView, NodeModulesCandidate } from '../../core/disk/extras';
 import type { SunNode } from '../../core/disk/sunTree';
@@ -43,8 +43,21 @@ export function breadcrumb(root: string, current: string): Crumb[] {
 export const refusalText = (id: FamilyId, reason: string) => `${familyDef(id).label} : ${reason}`;
 
 export function badgeText(b: FamilyDef['badge']): string {
-  return b === 'rebuild' ? 'se reconstruit' : b === 'root' ? 'root' : 'garde la plus récente';
+  return { rebuild: 'se reconstruit', root: 'root', final: 'définitif', 'keep-latest': 'garde la plus récente' }[b];
 }
+
+/** Colonne de droite d'une famille. */
+export const reclaimText = (kb: number | null) => (kb === null ? '' : kb === 0 ? 'rien à libérer' : `libère ≈ ${formatKB(kb)}`);
+
+/** Explication sous une famille : ce que fait le choix du cache de paquets, et pourquoi il n'y a rien à libérer. */
+export function familyNote(m: FamilyMeasure, keep: PkgKeep): string | null {
+  const why = m.reclaimKB === 0 ? nothingText(m.id) : null;
+  return m.keeps ? [why, PKG_KEEP_TEXT[keep].detail].filter(Boolean).join(' ') : why;
+}
+
+/** Choix de ce que garde le cache de paquets, avec la place que libère chacun ; vide si la mesure ne le permet pas. */
+export const keepOptions = (m: FamilyMeasure): { value: PkgKeep; text: string }[] =>
+  m.keeps ? PKG_KEEPS.map((k) => ({ value: k, text: `${PKG_KEEP_TEXT[k].label} — ${reclaimText(k === 'two' ? m.reclaimKB : m.keeps![k])}` })) : [];
 
 const p2 = (n: number) => String(n).padStart(2, '0');
 /** « mesuré à 09:05 » le jour même, sinon « mesuré le 08/10 à 09:05 ». */
@@ -139,7 +152,8 @@ export function extraPaths(s: ExtraSelection, x: ExtrasView | null): string[] {
   ];
 }
 
-export const cleanRequest = (families: ReadonlySet<FamilyId>, s: ExtraSelection): DiskCleanRequest => ({
+export const cleanRequest = (families: ReadonlySet<FamilyId>, s: ExtraSelection, keep: PkgKeep = 'two'): DiskCleanRequest => ({
+  ...(families.has('pkg-cache') && keep !== 'two' ? { pkgKeep: keep } : {}),
   families: [...families], nodeModules: [...s.nodeModules], worktrees: [...s.worktrees], cacheDirs: [...s.cacheDirs], docker: [...s.docker],
 });
 

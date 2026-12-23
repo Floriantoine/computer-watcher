@@ -1,5 +1,5 @@
 // Page Disque, lot 2 : types échangés entre le main et le renderer (sans import Node).
-import { isFamilyRequest, type FamilyId } from './families';
+import { isFamilyRequest, isPkgKeep, type FamilyId, type PkgKeep } from './families';
 import { isDockerAction, type DockerAction, type DockerView } from './docker';
 
 /** node_modules proposé (inactif) : trouvé par le main, seule sa clé `path` revient du renderer. */
@@ -31,7 +31,7 @@ export interface WorktreeCandidate {
 export interface CacheDirCandidate { name: string; path: string; sizeKB: number | null; refusal: string | null }
 
 /** Requête de ménage du renderer : ids de familles et clés d'éléments trouvés par la dernière analyse du main. */
-export interface DiskCleanRequest { families: FamilyId[]; nodeModules: string[]; worktrees: string[]; cacheDirs: string[]; docker: DockerAction[] }
+export interface DiskCleanRequest { families: FamilyId[]; nodeModules: string[]; worktrees: string[]; cacheDirs: string[]; docker: DockerAction[]; pkgKeep?: PkgKeep }
 
 const KEYS = ['families', 'nodeModules', 'worktrees', 'cacheDirs', 'docker'];
 const strList = (v: unknown, max: number, ok: (s: string) => boolean) =>
@@ -40,7 +40,8 @@ const strList = (v: unknown, max: number, ok: (s: string) => boolean) =>
 export function isDiskCleanRequest(v: unknown): v is DiskCleanRequest {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
-  if (Object.keys(r).length !== KEYS.length || !KEYS.every((k) => k in r)) return false;
+  if (Object.keys(r).length !== KEYS.length + ('pkgKeep' in r ? 1 : 0) || !KEYS.every((k) => k in r)) return false;
+  if ('pkgKeep' in r && !isPkgKeep(r.pkgKeep)) return false;
   const fams = r.families;
   if (!Array.isArray(fams) || (fams.length > 0 && !isFamilyRequest(fams))) return false;
   const abs = (s: string) => s.startsWith('/');

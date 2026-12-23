@@ -6,6 +6,8 @@ const empty = { families: [], nodeModules: [], worktrees: [], cacheDirs: [], doc
 describe('isDiskCleanRequest', () => {
   test('requêtes valides', () => {
     expect(isDiskCleanRequest(requestFromFamilies(['npm']))).toBe(true);
+    expect(isDiskCleanRequest({ ...requestFromFamilies(['pkg-cache']), pkgKeep: 'one' })).toBe(true);
+    expect(isDiskCleanRequest({ ...requestFromFamilies(['pkg-cache']), pkgKeep: 'zero' })).toBe(false);
     expect(isDiskCleanRequest({ ...empty, nodeModules: ['/p/vieux/node_modules'], cacheDirs: ['outil-inconnu'], docker: ['images'] })).toBe(true);
   });
   test('refus : vide, clé inconnue, famille inconnue, doublon, chemin relatif, nom à plusieurs composants, action Docker inconnue, NUL', () => {

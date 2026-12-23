@@ -102,6 +102,14 @@ describe('script exécuté sans root dans un faux système (chemins des outils r
   test('Arch avec paccache : paccache -rk2', () => {
     expect(fakeSystem({ paccache: true, pacman: true, osRelease: 'ID=arch\n' }).run('pkg-cache')).toEqual({ code: 0, calls: ['paccache -rk2'] });
   });
+  test('cache réduit davantage : versions gardées, puis paquets désinstallés ; valeur inconnue ou en double refusée', () => {
+    const s = () => fakeSystem({ paccache: true, pacman: true, osRelease: 'ID=arch\n' });
+    expect(s().run('pkg-cache:installed')).toEqual({ code: 0, calls: ['paccache -rk2', 'paccache -ruk0'] });
+    expect(s().run('pkg-cache:one')).toEqual({ code: 0, calls: ['paccache -rk1', 'paccache -ruk0'] });
+    expect(s().run('pkg-cache:zero')).toEqual({ code: 64, calls: [] });
+    expect(diskRootArgv({ actions: ['pkg-cache', 'journal'], pkgKeep: 'one' }).slice(4)).toEqual(['pkg-cache:one', 'journal']);
+    expect(diskRootArgv({ actions: ['pkg-cache'], pkgKeep: 'two' }).slice(4)).toEqual(['pkg-cache']);
+  });
   test('Manjaro (ID_LIKE=arch) sans paccache : 65, rien lancé', () => {
     expect(fakeSystem({ pacman: true, osRelease: 'ID=manjaro\nID_LIKE=arch\n' }).run('pkg-cache')).toEqual({ code: 65, calls: [] });
   });

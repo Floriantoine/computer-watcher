@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HardDrive, RefreshCw, Trash2 } from 'lucide-react';
-import { FAMILIES, familyDef, isFamilyId, type FamiliesFile, type FamilyId, type FamilyMeasure } from '../../../core/disk/families';
+import { FAMILIES, familyDef, isFamilyId, withKeep, type FamiliesFile, type FamilyId, type FamilyMeasure, type PkgKeep } from '../../../core/disk/families';
 import type { ExtrasView } from '../../../core/disk/extras';
 import type { SunNode } from '../../../core/disk/sunTree';
 import {
-  badgeText, breadcrumb, cleanRequest, createLatest, emptyExtraSelection, extraCount, extraPaths, extrasTotal, familyOfPath, freeButtonLabel, freedToast, highlighted, measuredAt,
-  pruneExtras, selectedTotal, toggleExtra, type CleanPhase, type ExtraKind, type ExtraSelection, type FamilyPaths,
+  badgeText, breadcrumb, cleanRequest, createLatest, emptyExtraSelection, extraCount, extraPaths, extrasTotal, familyNote, familyOfPath, freeButtonLabel, freedToast, highlighted, keepOptions, measuredAt,
+  pruneExtras, reclaimText, selectedTotal, toggleExtra, type CleanPhase, type ExtraKind, type ExtraSelection, type FamilyPaths,
 } from '../disk';
 import { formatKB } from '../format';
 import { createSingleFlight } from '../tmpClean';
@@ -59,7 +59,8 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
   const [famError, setFamError] = useState<string | null>(null);
   const [scan, setScan] = useState<Scan>({ state: 'running', kb: 0 });
   const [current, setCurrent] = useState<string | null>(null);
-  const [selected, setSelected] = useState<ReadonlySet<FamilyId>>(new Set());
+  const [ticked, setSelected] = useState<ReadonlySet<FamilyId>>(new Set());
+  const [keep, setKeep] = useState<PkgKeep>('two');
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<CleanPhase | null>(null);
   const [extras, setExtras] = useState<ExtrasView | null>(null);
@@ -136,13 +137,15 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
   }, [loadBands, loadFamilies, loadScan, loadExtras]);
 
   const measures = useMemo(
-    () => [...(view?.file?.families ?? [])].sort((a, b) => (b.reclaimKB ?? -1) - (a.reclaimKB ?? -1) || FAMILIES.findIndex((f) => f.id === a.id) - FAMILIES.findIndex((f) => f.id === b.id)),
-    [view],
+    () => [...(view?.file?.families ?? [])].map((m) => withKeep(m, keep)).sort((a, b) => (b.reclaimKB ?? -1) - (a.reclaimKB ?? -1) || FAMILIES.findIndex((f) => f.id === a.id) - FAMILIES.findIndex((f) => f.id === b.id)),
+    [view, keep],
   );
+  // rien à libérer : jamais envoyé au ménage (ni mot de passe demandé pour rien)
+  const selected = useMemo(() => new Set([...ticked].filter((id) => measures.find((m) => m.id === id)?.reclaimKB !== 0)), [ticked, measures]);
   const paths = view?.paths ?? {};
   const toggle = useCallback(
     (id: FamilyId) => {
-      if (view?.refusals[id]) return;
+      if (view?.refusals[id] || view?.file?.families.some((m) => m.id === id && !m.keeps && m.reclaimKB === 0)) return;
       setSelected((s) => {
         const n = new Set(s);
         if (n.has(id)) n.delete(id);
@@ -164,7 +167,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
     await flight(async () => {
       setBusy(true);
       try {
-        const r = await window.procWatch.disk.clean(cleanRequest(selected, extraSel));
+        const r = await window.procWatch.disk.clean(cleanRequest(selected, extraSel, keep));
         const t = freedToast(r);
         if (t) onToast?.(t.text, t.kind);
         if (r.done.length) {
@@ -191,14 +194,17 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
     const why = view?.refusals[m.id];
     const last = view?.lastRefusals[m.id];
     const on = selected.has(m.id);
+    const nothing = m.reclaimKB === 0;
+    const note = why ? null : familyNote(m, keep);
+    const options = why ? [] : keepOptions(view?.file?.families.find((x) => x.id === m.id) ?? m);
     return (
-      <li key={m.id} className={`disk-family${on ? ' on' : ''}${why ? ' refused' : ''}`} data-testid="disk-family-row" data-id={m.id}>
+      <li key={m.id} className={`disk-family${on ? ' on' : ''}${why || nothing ? ' refused' : ''}`} data-testid="disk-family-row" data-id={m.id}>
         <input
           type="checkbox"
           id={`fam-${m.id}`}
           data-testid="disk-family-check"
           checked={on}
-          disabled={!!why || busy}
+          disabled={!!why || nothing || busy}
           onChange={() => toggle(m.id)}
         />
         <label htmlFor={`fam-${m.id}`} className="name">
@@ -206,8 +212,24 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
           <span className={`disk-badge ${def.badge}`}>{badgeText(def.badge)}</span>
         </label>
         <span className="size mono" title="Taille mesurée">{m.sizeKB === null ? 'taille inconnue' : formatKB(m.sizeKB)}</span>
-        <span className="reclaim mono">{m.reclaimKB === null ? '' : `libère ≈ ${formatKB(m.reclaimKB)}`}</span>
+        <span className={`reclaim mono${nothing ? ' none' : ''}`}>{reclaimText(m.reclaimKB)}</span>
         <span className="when">{measuredAt(m.at)}</span>
+        {options.length > 0 && (
+          <select
+            className="keep"
+            aria-label="Ce qui est gardé dans le cache de paquets"
+            data-testid="disk-keep"
+            value={keep}
+            disabled={busy}
+            onChange={(e) => {
+              setKeep(e.target.value as PkgKeep);
+              setSelected((s) => new Set([...s, m.id]));
+            }}
+          >
+            {options.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
+          </select>
+        )}
+        {note && <span className="note" data-testid="disk-family-note">{note}</span>}
         {(why || last || m.error) && <span className="why" data-testid="disk-family-why">{why ?? (last ? `dernier essai : ${last}` : m.error)}</span>}
       </li>
     );

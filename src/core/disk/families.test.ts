@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  APP_CACHE_IDS, appProfileDirs, browserVersionsToDrop, cacheSignature, FAMILIES, familyPaths, familyRootRefusal, familyRoots, isFamilyRequest, pacmanReclaimKB, vercmp,
+  APP_CACHE_IDS, appProfileDirs, browserVersionsToDrop, cacheSignature, FAMILIES, familyPaths, familyRootRefusal, familyRoots, installedNames, isFamilyRequest, pacmanReclaimKB, vercmp, withKeep,
   type FamilyId, type FamilyRoots,
 } from './families';
 
@@ -72,6 +72,16 @@ describe('vercmp (comparaison pacman simplifiée)', () => {
     expect(Math.sign(vercmp(a, b))).toBe(want);
     expect(Math.sign(vercmp(b, a))).toBe(want === 0 ? 0 : -want);
   });
+});
+
+test('cache réduit davantage : rien des paquets désinstallés, une version des autres ; le choix remplace la mesure', () => {
+  const installed = installedNames(['python-pip-25.1-1', 'vim-9.1.1-2', 'ALPM_DB_VERSION']);
+  expect([...installed]).toEqual(['python-pip', 'vim']);
+  const files = [['vim-9.1.1-2', 10], ['vim-9.1.0-1', 7], ['vim-9.0-1', 5], ['parti-1.0-1', 100], ['parti-2.0-1', 200]].map(([n, kb]) => ({ name: `${n}-x86_64.pkg.tar.zst`, sizeKB: kb as number }));
+  expect([pacmanReclaimKB(files, 2), pacmanReclaimKB(files, 2, installed), pacmanReclaimKB(files, 1, installed)]).toEqual([5, 305, 312]);
+  const m = { id: 'pkg-cache' as const, sizeKB: 322, reclaimKB: 5, at: 1, keeps: { installed: 305, one: 312 } };
+  expect([withKeep(m, 'two').reclaimKB, withKeep(m, 'installed').reclaimKB, withKeep(m, 'one').reclaimKB]).toEqual([5, 305, 312]);
+  expect(withKeep({ id: 'journal', sizeKB: 1, reclaimKB: 0, at: 1 }, 'one').reclaimKB).toBe(0);
 });
 
 test('pacmanReclaimKB : garde les 2 versions les plus récentes par paquet (signatures comprises)', () => {

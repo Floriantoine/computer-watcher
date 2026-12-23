@@ -6,7 +6,7 @@
 import { execFile } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { appProfileDirs, cacheSignature, familyDef, familyPaths, familyRootRefusal, isFamilyRequest, profileOverlapRefusal, toolName, JOURNAL_DIR, PKG_CACHE_DIRS, usedByText, type FamilyId, type FamilyRoots } from '../core/disk/families';
+import { appProfileDirs, cacheSignature, familyDef, familyPaths, familyRootRefusal, isFamilyRequest, profileOverlapRefusal, toolName, JOURNAL_DIR, PKG_CACHE_DIRS, PKG_KEEP_TEXT, usedByText, type FamilyId, type FamilyRoots, type PkgKeep } from '../core/disk/families';
 import { browserDropPaths } from '../core/disk/measure';
 import type { DiskCleanEvent } from '../core/history/events';
 import { parseMountinfo } from '../core/mountinfo';
@@ -37,6 +37,8 @@ export interface CleanDeps {
   trashLocked?(dir: string): Promise<boolean>;
   /** Contenu de /proc/self/mountinfo. */
   mountinfo(): string;
+  /** Versions gardées dans le cache de pacman (défaut : deux). */
+  pkgKeep?: PkgKeep;
   /** Place libérée estimée par famille (dernière mesure), pour la confirmation. */
   sizes?: Partial<Record<FamilyId, number | null>>;
   /** Famille root présente sur ce système (défaut : son dossier existe). */
@@ -169,12 +171,13 @@ function checkFamily(id: FamilyId, homeDev: number, d: CleanDeps): string | null
     const profile = profileOverlapRefusal(id, d.roots, realOr);
     if (profile) return profile;
     const paths = familyPaths(id, d.roots);
-    if (!paths.some(exists)) return 'absent';
+    // un cache vide n'a plus la signature de son outil : rien à y faire, pas une anomalie
+    if (!paths.some((p) => exists(p) && (id === 'trash' || lsReal(p)?.length !== 0))) return 'absent';
     for (const p of paths) {
       const why = checkPath(p, homeDev, d);
       if (why) return why;
       // signature de l'outil (lecture des noms seulement ; checkPath a écarté liens et autres disques)
-      if (exists(p) && !cacheSignature(id, p, lsReal)) return `ne ressemble pas à un cache de ${toolName[id]}`;
+      if (exists(p) && lsReal(p)?.length !== 0 && !cacheSignature(id, p, lsReal)) return `ne ressemble pas à un cache de ${toolName[id]}`;
     }
     // caches d'applis : l'appli tourne si un processus utilise son profil (cwd, fichier ouvert, bibliothèque projetée)
     for (const dir of appProfileDirs(id, d.roots)) {
@@ -323,7 +326,7 @@ export async function prepareFamilies(ids: readonly FamilyId[], d: CleanDeps): P
 }
 
 /** Lignes de la confirmation pour les familles retenues : libellé, taille, chemins réels avec leur taille. */
-export function familyLines(p: PreparedFamilies, sizes: CleanDeps['sizes']): string[] {
+export function familyLines(p: PreparedFamilies, sizes: CleanDeps['sizes'], keep: PkgKeep = 'two'): string[] {
   return p.ok.map((id) => {
     const def = familyDef(id);
     const s = sizes?.[id];
@@ -333,16 +336,16 @@ export function familyLines(p: PreparedFamilies, sizes: CleanDeps['sizes']): str
       const unknown = p.timedOut ? 'taille inconnue (mesure trop longue)' : 'taille inconnue';
       return `    ${t.contents ? 'contenu de ' : ''}${realOr(t.path)} (${kb === undefined ? unknown : fmtKB(kb)})`;
     });
-    return [head, ...paths].join('\n');
+    return [head, ...(id === 'pkg-cache' && keep !== 'two' ? [`    ${PKG_KEEP_TEXT[keep].label}. ${PKG_KEEP_TEXT[keep].detail}`] : []), ...paths].join('\n');
   });
 }
 
-function confirmSummary(p: PreparedFamilies, sizes: CleanDeps['sizes']): { message: string; detail: string } {
+function confirmSummary(p: PreparedFamilies, { sizes, pkgKeep }: Pick<CleanDeps, 'sizes' | 'pkgKeep'>): { message: string; detail: string } {
   const known = p.ok.map((id) => sizes?.[id]).filter((v): v is number => typeof v === 'number');
   const total = known.reduce((s, v) => s + v, 0);
   const n = p.ok.length;
   const message = known.length ? `Libérer ≈ ${fmtKB(total)} ?` : `Libérer l’espace de ${n} famille${n > 1 ? 's' : ''} ?`;
-  const lines = familyLines(p, sizes);
+  const lines = familyLines(p, sizes, pkgKeep);
   for (const r of p.refused) lines.push(`Refusé : ${familyDef(r.id).label} — ${r.reason}`);
   lines.push('', 'C’est définitif : la corbeille ne libérerait rien.');
   return { message, detail: lines.join('\n') };
@@ -402,7 +405,7 @@ async function runRootOnce(actions: readonly RootAction[], locked: readonly stri
   let fd: number | null = null;
   try {
     if (locked.length) fd = openDirSafe([rootOf(d.roots, files)], files);
-    return await d.runRoot({ actions, ...(fd === null ? {} : { trash: { fd, names: locked } }) });
+    return await d.runRoot({ actions, ...(d.pkgKeep ? { pkgKeep: d.pkgKeep } : {}), ...(fd === null ? {} : { trash: { fd, names: locked } }) });
   } catch (e) {
     const o = { ok: false, cancelled: false, error: (e as Error).message };
     return Object.fromEntries([...actions, 'trash'].map((a) => [a, o]));
@@ -415,7 +418,7 @@ export async function cleanFamilies(ids: readonly FamilyId[], d: CleanDeps): Pro
   const p = await prepareFamilies(ids, d);
   if (!p.ok.length) return { freedKB: 0, done: [], refused: p.refused, cancelled: false };
   d.onPhase?.('confirming');
-  if (!(await d.confirm(confirmSummary(p, d.sizes)))) return { freedKB: 0, done: [], refused: p.refused, cancelled: true };
+  if (!(await d.confirm(confirmSummary(p, d)))) return { freedKB: 0, done: [], refused: p.refused, cancelled: true };
   d.onPhase?.('cleaning');
   const points = onePerDisk(statfsPoints(p.ok, d.roots), d.mountinfo);
   const avail = () => points.map((x) => {

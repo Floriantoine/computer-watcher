@@ -408,6 +408,17 @@ describe('revue de sécurité (reproductions)', () => {
     expect(existsSync(join(home, 'uv/src/main.py'))).toBe(true);
   });
 
+  test('cache vidé par son outil : rien à faire, pas « ne ressemble pas à un cache »', () => {
+    const home = realpathSync(mkdtempSync(join(homedir(), '.cache', 'pw-disk-vide-')));
+    try {
+      mkdirSync(join(home, '.cache/yay'), { recursive: true });
+      expect(staticRefusal('yay', { roots: familyRoots({}, home), mountinfo: () => '' })).toBeNull();
+      writeFileSync(join(home, '.cache/yay/notes.txt'), 'x');
+      expect(staticRefusal('yay', { roots: familyRoots({}, home), mountinfo: () => '' })).toMatch(/ne ressemble pas à un cache de yay/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   test('I1 (b) : dossier sans signature de l’outil (~/.cache/uv qui est un projet) : « ne ressemble pas à un cache de uv »', async () => {
     const { home, roots } = fakeHome();
     rmSync(join(home, '.cache/uv'), { recursive: true });

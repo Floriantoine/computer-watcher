@@ -77,7 +77,7 @@ import { dockerRunner, dockerStatus } from './diskDocker';
 import { defaultProjectRoots } from '../core/disk/projects';
 import { registerPackagesIpc } from './packagesIpc';
 import { isDiskCleanRequest, requestFromFamilies, type DiskCleanAllResult, type ExtrasView } from '../core/disk/extras';
-import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, type FamiliesFile, type FamilyId } from '../core/disk/families';
+import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, withKeep, type FamiliesFile, type FamilyId } from '../core/disk/families';
 import { partitionOf, watchedPartitions } from '../core/disk/partitions';
 import { openInFileManager } from './diskOpen';
 import { defaultDu, measureFamilies, readFamiliesFile, writeFamiliesFile } from '../core/disk/measure';
@@ -1019,12 +1019,12 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
   if (diskCleaning) throw new Error('un ménage est déjà en cours');
   diskCleaning = true;
   try {
-    const sizes = Object.fromEntries((readFamiliesFile(diskFamiliesPath(data))?.families ?? []).map((m) => [m.id, m.reclaimKB]));
+    const sizes = Object.fromEntries((readFamiliesFile(diskFamiliesPath(data))?.families ?? []).map((m) => [m.id, withKeep(m, req.pkgKeep ?? 'two').reclaimKB]));
     const dirUser = (dir: string) => realDirUser(dir, { selfExes: ownAppImageExes() });
     // ménage tenté (confirmé) : cartes et caches invalidés même si un élément a échoué en cours de suppression
     let attempted = false;
     const fam: CleanDeps = {
-      roots: diskRoots(), confirm: confirmDiskClean, sizes, mountinfo: diskMountinfo, runRoot: diskRunRoot, trashLocked: defaultTrashLocked, pathSizes: defaultDu,
+      roots: diskRoots(), confirm: confirmDiskClean, sizes, pkgKeep: req.pkgKeep, mountinfo: diskMountinfo, runRoot: diskRunRoot, trashLocked: defaultTrashLocked, pathSizes: defaultDu,
       // étape en cours (« Mesure des tailles… » sur le bouton)
       onPhase: (phase) => {
         if (phase === 'cleaning') attempted = true;

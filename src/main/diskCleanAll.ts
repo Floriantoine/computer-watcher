@@ -159,11 +159,11 @@ async function safeCheck(u: CleanUnit): Promise<string | null> {
   }
 }
 
-function confirmAll(fam: PreparedFamilies | null, units: readonly CleanUnit[], refused: DiskCleanAllResult['refused'], sizes: CleanDeps['sizes']) {
+function confirmAll(fam: PreparedFamilies | null, units: readonly CleanUnit[], refused: DiskCleanAllResult['refused'], { sizes, pkgKeep }: Pick<CleanDeps, 'sizes' | 'pkgKeep'>) {
   const known = [...(fam?.ok ?? []).map((id) => sizes?.[id]), ...units.map((u) => u.estimatedKB)].filter((v): v is number => typeof v === 'number');
   const n = (fam?.ok.length ?? 0) + units.length;
   const message = known.length ? `Libérer ≈ ${fmtKB(known.reduce((s, v) => s + v, 0))} ?` : `Libérer l’espace de ${n} élément${n > 1 ? 's' : ''} ?`;
-  const lines = fam ? familyLines(fam, sizes) : [];
+  const lines = fam ? familyLines(fam, sizes, pkgKeep) : [];
   for (const u of units) lines.push([`• ${u.label} — ${u.estimatedKB === null ? 'taille inconnue' : `≈ ${fmtKB(u.estimatedKB)}`}`, ...u.detail().map((l) => `    ${l}`)].join('\n'));
   for (const r of refused) lines.push(`Refusé : ${r.label} — ${r.reason}`);
   lines.push('', 'C’est définitif : la corbeille ne libérerait rien.');
@@ -182,7 +182,7 @@ export async function cleanDisk(req: DiskCleanRequest, d: { fam: CleanDeps; unit
   const famOk = fam?.ok ?? [];
   if (!famOk.length && !ok.length) return { freedKB: 0, done: [], refused, notes: [], cancelled: false };
   d.fam.onPhase?.('confirming');
-  if (!(await d.fam.confirm(confirmAll(fam, ok, refused, d.fam.sizes)))) return { freedKB: 0, done: [], refused, notes: [], cancelled: true };
+  if (!(await d.fam.confirm(confirmAll(fam, ok, refused, d.fam)))) return { freedKB: 0, done: [], refused, notes: [], cancelled: true };
   d.fam.onPhase?.('cleaning');
   const points = onePerDisk([...statfsPoints(famOk, d.fam.roots), ...ok.flatMap((u) => (u.statfsPath ? [u.statfsPath] : []))], d.fam.mountinfo);
   const avail = () => points.map((p) => {

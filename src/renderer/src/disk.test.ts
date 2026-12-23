@@ -4,7 +4,7 @@ import type { SunNode } from '../../core/disk/sunTree';
 import type { ExtrasView } from '../../core/disk/extras';
 import {
   arcPath, badgeText, breadcrumb, cleanRequest, emptyExtraSelection, extraCount, extraPaths, extrasTotal, familyOfPath, freedToast, highlighted, inactiveText, measuredAt,
-  createLatest, dockerActionEmpty, pruneExtras, refusalText, selectedTotal, sunColors, toggleExtra,
+  createLatest, dockerActionEmpty, familyNote, keepOptions, pruneExtras, refusalText, selectedTotal, sunColors, toggleExtra,
 } from './disk';
 
 const H = '/home/u';
@@ -50,6 +50,7 @@ test('fil d’Ariane depuis la racine : « ~ » puis chaque dossier', () => {
 test('textes : refus, badge, heure de mesure, toast', () => {
   expect(refusalText('uv', 'lien symbolique, refusé')).toBe('Cache uv : lien symbolique, refusé');
   expect(badgeText('rebuild')).toBe('se reconstruit');
+  expect(badgeText('final')).toBe('définitif');
   expect(badgeText('root')).toBe('root');
   expect(badgeText('keep-latest')).toBe('garde la plus récente');
   const now = new Date(2026, 9, 9, 14, 30).getTime();
@@ -162,4 +163,16 @@ test('réponses dans le désordre : seule la dernière requête compte', () => {
   const b = latest.next();
   expect(latest.isLatest(a)).toBe(false);
   expect(latest.isLatest(b)).toBe(true);
+});
+
+test('rien à libérer : la page dit pourquoi ; cache de paquets : chaque choix annonce sa place et sa conséquence', () => {
+  const cache = { id: 'pkg-cache' as const, sizeKB: 10_485_760, reclaimKB: 0, at: 1, keeps: { installed: 1_048_576, one: 5_242_880 } };
+  expect(familyNote(cache, 'two')).toMatch(/que ce qui est gardé.*revenir à sa version précédente/);
+  expect(familyNote({ ...cache, reclaimKB: 5_242_880 }, 'one')).toMatch(/^Retire aussi les versions précédentes/);
+  expect(keepOptions(cache).map((o) => o.text.split(' — ')[1])).toEqual(['rien à libérer', 'libère ≈ 1,0 Go', 'libère ≈ 5,0 Go']);
+  expect(familyNote({ id: 'journal', sizeKB: 1, reclaimKB: 0, at: 1 }, 'two')).toMatch(/500 derniers Mo/);
+  expect(familyNote({ id: 'npm', sizeKB: 1, reclaimKB: 1, at: 1 }, 'two')).toBeNull();
+  expect(keepOptions({ id: 'npm', sizeKB: 1, reclaimKB: 1, at: 1 })).toEqual([]);
+  expect(cleanRequest(new Set(['pkg-cache']), emptyExtraSelection(), 'one').pkgKeep).toBe('one');
+  expect(cleanRequest(new Set(['npm']), emptyExtraSelection(), 'one')).not.toHaveProperty('pkgKeep');
 });
