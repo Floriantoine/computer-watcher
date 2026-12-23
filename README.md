@@ -75,6 +75,8 @@ Le paquet ajoute l'entrée de menu et l'icône. Il remplace l'ancien paquet `pro
 
 Sur Ubuntu 22.04+, les AppImage demandent `libfuse2` : `sudo apt install libfuse2`.
 
+Avec AppImageLauncher (fréquent sous Arch et Manjaro), rien à faire : l'AppImage lui indique de ne pas l'intégrer (`X-AppImage-Integrate=false`), l'assistant d'accueil s'en charge.
+
 ### Arch / Manjaro (AUR)
 
 Un paquet `computer-watcher-bin` est prévu ; en attendant, utiliser l'AppImage.

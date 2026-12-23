@@ -23,6 +23,9 @@ linux:
     entry:
       Name: Computer Watcher
       StartupWMClass: computer-watcher
+      # L'assistant d'accueil installe lui-même l'app : sans cette clé, AppImageLauncher (fréquent sous Arch et Manjaro)
+      # déplace et renomme l'AppImage, puis ajoute une deuxième entrée de menu.
+      X-AppImage-Integrate: 'false'
 deb:
   # remplace l'ancien paquet (proc-watch) au lieu de s'installer à côté
   fpm:
