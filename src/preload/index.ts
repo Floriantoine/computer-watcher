@@ -5,6 +5,7 @@ import type { EarlyoomSettings } from '../core/earlyoom';
 import type { DeskRootResult, DeskRootStatus } from '../core/antigel/deskRoot';
 import type { SunNode } from '../core/disk/sunTree';
 import type { FamiliesFile, FamilyId } from '../core/disk/families';
+import type { ProjectsView, RemoveResult, SizeList } from '../core/disk/protect';
 import type { DiskCleanAllResult, DiskCleanRequest, ExtrasView } from '../core/disk/extras';
 import type { EarlyoomReminderKind, EarlyoomSetupMode } from '../core/earlyoomSetup';
 import type { AboutInfo, AutostartInfo, InstallOutcome, OnboardingInfo, UninstallItem, UninstallOptions, UninstallResult } from '../core/onboarding';
@@ -177,6 +178,12 @@ const api = {
     partitions: (): Promise<{ mount: string; sizeKB: number; availKB: number; reclaimKB: number }[]> => ipcRenderer.invoke('disk:partitions'),
     /** Ouvre un dossier du soleil dans le gestionnaire de fichiers (dossier réel sous HOME seulement). */
     open: (path: string): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('disk:open', path),
+    /** Contenu d'un dossier, du plus gros au plus petit ; `all` : petits éléments compris. */
+    list: (path: string, all = false): Promise<SizeList> => ipcRenderer.invoke('disk:list', path, all),
+    /** Projets des dossiers de projets : taille, dernier changement, copie ailleurs ou non. */
+    projects: (): Promise<ProjectsView> => ipcRenderer.invoke('disk:projects'),
+    /** Retire un élément listé : confirmation native, corbeille par défaut. */
+    remove: (path: string): Promise<RemoveResult> => ipcRenderer.invoke('disk:remove', path),
     /** Page quittée : le parcours en cours est annulé 30 s plus tard. */
     leaveScan: (): Promise<void> => ipcRenderer.invoke('disk:scan-cancel'),
     /** Étape du ménage en cours : mesure des tailles, confirmation, suppression. */

@@ -126,6 +126,27 @@ export function findNode(root: SunNode, path: string): SunNode | null {
   return null;
 }
 
+/** Nœud le plus profond de l'arbre qui contient `path` (un petit dossier fusionné dans « autres » n'a pas le sien). */
+export function nearestNode(root: SunNode, path: string): SunNode {
+  const next = root.children.find((c) => !c.other && (path === c.path || path.startsWith(`${c.path}/`)));
+  return next ? nearestNode(next, path) : root;
+}
+
+/** Arbre sans `path` (`kb`), et, s'il est allé ailleurs sous la racine (corbeille), avec sa taille comptée là-bas. */
+export function withMoved(tree: SunNode, path: string, kb: number, to?: string): SunNode {
+  const on = (n: SunNode, p: string) => p === n.path || p.startsWith(`${n.path}/`);
+  const cut = (n: SunNode): SunNode => {
+    if (!on(n, path)) return n;
+    const parent = path.slice(0, path.lastIndexOf('/')) === n.path;
+    const listed = n.children.some((c) => c.path === path);
+    const children = n.children.filter((c) => c.path !== path).map((c) => (parent && !listed && c.other ? { ...c, sizeKB: Math.max(0, c.sizeKB - kb) } : cut(c)));
+    return { ...n, sizeKB: Math.max(0, n.sizeKB - kb), children };
+  };
+  const add = (n: SunNode, p: string): SunNode => (on(n, p) ? { ...n, sizeKB: n.sizeKB + kb, children: n.children.map((c) => add(c, p)) } : n);
+  const out = cut(tree);
+  return to ? add(out, to) : out;
+}
+
 /** Plafond de nœuds envoyés au renderer (revue : un arbre énorme ne doit pas le figer). */
 export const MAX_TREE_NODES = 20_000;
 

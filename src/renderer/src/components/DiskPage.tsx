@@ -2,15 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HardDrive, RefreshCw, Trash2 } from 'lucide-react';
 import { FAMILIES, familyDef, isFamilyId, withKeep, type FamiliesFile, type FamilyId, type FamilyMeasure, type PkgKeep } from '../../../core/disk/families';
 import type { ExtrasView } from '../../../core/disk/extras';
-import type { SunNode } from '../../../core/disk/sunTree';
+import { nearestNode, type SunNode } from '../../../core/disk/sunTree';
 import {
   badgeText, breadcrumb, cleanRequest, createLatest, emptyExtraSelection, extraCount, extraPaths, extrasTotal, familyNote, familyOfPath, freeButtonLabel, freedToast, highlighted, keepOptions, measuredAt,
-  pruneExtras, reclaimText, selectedTotal, toggleExtra, type CleanPhase, type ExtraKind, type ExtraSelection, type FamilyPaths,
+  pruneExtras, reclaimText, removedToast, selectedTotal, toggleExtra, type CleanPhase, type ExtraKind, type ExtraSelection, type FamilyPaths,
 } from '../disk';
 import { formatKB } from '../format';
 import { createSingleFlight } from '../tmpClean';
 import { ipcErrorMessage } from '../viewModel';
 import { DiskExtras } from './DiskExtras';
+import { DiskBySize, DiskProjects } from './DiskMine';
 import { SunburstChart } from './SunburstChart';
 
 interface Props {
@@ -59,6 +60,8 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
   const [famError, setFamError] = useState<string | null>(null);
   const [scan, setScan] = useState<Scan>({ state: 'running', kb: 0 });
   const [current, setCurrent] = useState<string | null>(null);
+  /** Avance quand le contenu du dossier personnel a pu changer : les listes par grosseur se relisent. */
+  const [rev, setRev] = useState(0);
   const [ticked, setSelected] = useState<ReadonlySet<FamilyId>>(new Set());
   const [keep, setKeep] = useState<PkgKeep>('two');
   const [busy, setBusy] = useState(false);
@@ -96,12 +99,13 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
     );
   }, [loadBands]);
   const loadScan = useCallback((force = false) => {
-    setScan({ state: 'running', kb: 0 });
+    if (force) setScan({ state: 'running', kb: 0 });
     window.procWatch.disk.scan(force).then(
       (r) => {
         if (!alive.current) return;
         setScan({ state: 'done', tree: r.tree, truncated: r.truncated, at: r.at });
         setCurrent((c) => c ?? r.tree.path);
+        setRev((n) => n + 1);
       },
       (e: unknown) => alive.current && setScan({ state: 'error', message: ipcErrorMessage(e) }),
     );
@@ -189,6 +193,26 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
     });
   };
 
+  const remove = (path: string) =>
+    void flight(async () => {
+      setBusy(true);
+      try {
+        const r = await window.procWatch.disk.remove(path);
+        const t = removedToast(r);
+        if (t) onToast?.(t.text, t.kind);
+        if (r.status === 'cancelled') return;
+        loadScan();
+        if (r.status !== 'refused') {
+          loadExtras();
+          loadFamilies(r.status === 'trashed');
+        }
+      } catch (e) {
+        onToast?.(ipcErrorMessage(e), 'error');
+      } finally {
+        if (alive.current) setBusy(false);
+      }
+    });
+
   const familyRow = (m: FamilyMeasure) => {
     const def = familyDef(m.id);
     const why = view?.refusals[m.id];
@@ -264,6 +288,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
       <div className="disk-bands">{bands === null ? <div className="chart-empty small">Lecture des partitions…</div> : bands.map((b) => <PartitionBand key={b.mount} b={b} />)}</div>
 
       <div className="disk-main">
+        <div className="disk-left">
         <section className="chart-panel disk-sun-panel">
           <div className="chart-panel-head">
             <nav className="crumb" aria-label="Dossier affiché">
@@ -286,7 +311,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
           {tree && current ? (
             <SunburstChart
               tree={tree}
-              current={current}
+              current={nearestNode(tree, current).path}
               onEnter={setCurrent}
               onUp={() => setCurrent((c) => (c && c !== tree.path ? c.slice(0, c.lastIndexOf('/')) || tree.path : c))}
               familyOf={(p) => familyOfPath(p, paths)}
@@ -302,7 +327,15 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
           ) : (
             <div className="chart-empty tall">{scan.state === 'error' ? 'Soleil indisponible' : 'Parcours du dossier personnel…'}</div>
           )}
+          {tree && current && (
+            <>
+              <h4 className="disk-sub">Par grosseur</h4>
+              <DiskBySize path={current} rev={rev} busy={busy} familyOf={(p) => familyOfPath(p, paths)} onEnter={setCurrent} onRemove={remove} />
+            </>
+          )}
         </section>
+        {tree && <DiskProjects rev={rev} busy={busy} onEnter={setCurrent} onRemove={remove} onOpenSettings={onOpenSettings} />}
+        </div>
 
         <section className="chart-panel disk-families" data-testid="disk-families">
           <div className="chart-panel-head">

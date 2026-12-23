@@ -77,6 +77,9 @@ import { dockerRunner, dockerStatus } from './diskDocker';
 import { defaultProjectRoots } from '../core/disk/projects';
 import { registerPackagesIpc } from './packagesIpc';
 import { isDiskCleanRequest, requestFromFamilies, type DiskCleanAllResult, type ExtrasView } from '../core/disk/extras';
+import { parseUserDirs } from '../core/disk/protect';
+import { withMoved } from '../core/disk/sunTree';
+import { createMine, mineEvent } from './diskMine';
 import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, withKeep, type FamiliesFile, type FamilyId } from '../core/disk/families';
 import { partitionOf, watchedPartitions } from '../core/disk/partitions';
 import { openInFileManager } from './diskOpen';
@@ -827,10 +830,12 @@ ipcMain.handle('tmp:emptyCaches', async (_e, ids: unknown) => {
 });
 // Page Disque : parcours du dossier personnel (soleil) dans un processus enfant à basse priorité, gardé 10 min.
 const diskScans = createScanCache({ scan: (o, signal) => scanHome(homedir(), { ...o, signal }) });
-ipcMain.handle('disk:scan', (e, force: unknown) =>
-  diskScans.scan((kb) => {
+ipcMain.handle('disk:scan', (e, force: unknown) => {
+  if (force === true) diskMine.forget();
+  return diskScans.scan((kb) => {
     if (!e.sender.isDestroyed()) e.sender.send('disk:scan-progress', kb);
-  }, { force: force === true }));
+  }, { force: force === true });
+});
 /** Page quittée : le parcours en cours est annulé 30 s plus tard, sauf retour d'ici là. */
 ipcMain.handle('disk:scan-cancel', () => diskScans.leave());
 
@@ -1011,6 +1016,45 @@ const scanDiskExtras = async (): Promise<{ view: ExtrasView; state: ExtrasState 
 const diskExtras = createExtrasCache(scanDiskExtras, { maxAgeMs: DISK_EXTRAS_MAX_AGE_MS, now: Date.now });
 ipcMain.handle('disk:extras', (_e, force: unknown) => diskExtras.get(force === true));
 ipcMain.handle('disk:project-roots-default', () => ({ home: homedir(), roots: diskDefaultRoots() }));
+// Page Disque : contenu d'un dossier par grosseur, projets, retrait d'un élément (corbeille par défaut)
+const diskMine = createMine({
+  roots: () => {
+    const r = diskRoots();
+    let dirs: string | null = null;
+    try {
+      dirs = readFileSync(join(r.configHome, 'user-dirs.dirs'), 'utf8');
+    } catch {
+      // absent : noms par défaut
+    }
+    return {
+      ...r, userDirs: [...parseUserDirs(dirs, r.home), ...diskProjectRoots().real],
+      own: [data, app.getPath('userData'), ...(process.env.APPIMAGE ? [process.env.APPIMAGE] : [])],
+    };
+  },
+  projectRoots: () => diskProjectRoots().real,
+  tree: () => diskScans.cached()?.tree ?? null,
+  du: defaultDu, git: diskGit, mountinfo: diskMountinfo, now: Date.now,
+  dirUser: (dir) => realDirUser(dir, { selfExes: ownAppImageExes() }),
+  confirm: async (q) => {
+    const buttons = ['Annuler', 'Mettre à la corbeille', ...(q.permanent ? ['Supprimer définitivement'] : [])];
+    const i = await messageBox({ type: 'warning', title: 'Disque', message: q.message, detail: q.detail, buttons, defaultId: 0, cancelId: 0, noLink: true });
+    return i === 1 ? 'trash' : i === 2 && q.permanent ? 'delete' : 'cancel';
+  },
+  removed: (e) => {
+    diskScans.update((t) => withMoved(t, e.path, e.sizeKB, e.to === 'trash' ? join(diskRoots().dataHome, 'Trash', 'files') : undefined));
+    diskExtras.invalidate();
+    if (e.to === 'trash') void measureDiskFamilies();
+    try {
+      mkdirSync(data, { recursive: true });
+      appendFileSync(appEventsPath(data), formatAppEvent(mineEvent(e, Date.now())));
+    } catch (err) {
+      console.error('app event:', err);
+    }
+  },
+});
+ipcMain.handle('disk:list', (_e, path: unknown, all: unknown) => diskMine.list(path, all));
+ipcMain.handle('disk:projects', () => diskMine.projects());
+ipcMain.handle('disk:remove', (_e, path: unknown) => diskMine.remove(path));
 let diskCleaning = false;
 ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult> => {
   // tableau d'ids : requête du lot 1 (familles seulement) ; objet : requête complète (ids et clés, jamais de chemin à croire)
@@ -1056,6 +1100,7 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
     }
     if (attempted) {
       diskScans.clear();
+      diskMine.forget();
       diskExtras.invalidate();
       if (req.families.length) void measureDiskFamilies();
     }

@@ -152,8 +152,8 @@ try {
     globalThis.__diskConfirms = [];
     dialog.showMessageBox = async (...a) => {
       const o = a.length > 1 ? a[1] : a[0];
-      globalThis.__diskConfirms.push({ message: o.message, detail: o.detail });
-      return { response: 1, checkboxChecked: false };
+      globalThis.__diskConfirms.push({ message: o.message, detail: o.detail, buttons: o.buttons });
+      return { response: globalThis.__diskAnswer ?? 1, checkboxChecked: false };
     };
   });
 
@@ -337,6 +337,44 @@ try {
   assert.equal(existsSync(join(code, 'projet-actif/node_modules/dep/index.js')), true);
   await assert.rejects(win.evaluate(() => window.procWatch.disk.clean({ families: [], nodeModules: [], worktrees: [], cacheDirs: ['../.ssh'], docker: [] })));
   await assert.rejects(win.evaluate(() => window.procWatch.disk.clean({ families: [], nodeModules: [], worktrees: [], cacheDirs: [], docker: ['system'] })));
+
+  // 10) par grosseur : même dossier que le soleil, du plus gros au plus petit ; dossiers de base protégés
+  await app.evaluate(() => {
+    globalThis.__diskConfirms = [];
+  });
+  const asked = async () => app.evaluate(() => globalThis.__diskConfirms);
+  const sizeRow = (p) => win.locator(`[data-testid="disk-size-row"][data-path="${p}"]`);
+  const projRow = (p) => win.locator(`[data-testid="disk-project-row"][data-path="${p}"]`);
+  await sizeRow(join(home, 'Documents')).waitFor({ timeout: 30000 });
+  assert.equal(await sizeRow(join(home, 'Documents')).locator('[data-testid="disk-remove"]').count(), 0, 'Documents protégé');
+  await projRow(join(code, 'vieux-projet')).waitFor({ timeout: 30000 });
+  assert.match(await projRow(join(code, 'vieux-projet')).innerText(), /modifié il y a 40 j · pas de git : peut-être la seule copie/);
+  await win.locator('.disk-left').scrollIntoViewIfNeeded();
+  await shot(win, 'disque-par-grosseur');
+  await win.locator('[data-testid="disk-projects"]').scrollIntoViewIfNeeded();
+  await shot(win, 'disque-projets');
+  // entrer par la liste déplace aussi le soleil ; corbeille par défaut, définitif offert pour un simple fichier
+  await sizeRow(join(home, 'Images')).locator('.crumb-link').click();
+  await win.locator('.crumb', { hasText: 'Images' }).waitFor();
+  const photo = join(home, 'Images/vacances.jpg');
+  await sizeRow(photo).locator('[data-testid="disk-remove"]').click();
+  await win.locator('.toast', { hasText: 'vide-la pour libérer' }).waitFor({ timeout: 20000 });
+  assert.deepEqual((await asked()).at(-1).buttons, ['Annuler', 'Mettre à la corbeille', 'Supprimer définitivement']);
+  assert.equal(existsSync(photo), false);
+  assert.equal(lstatSync(join(data, 'Trash/files/vacances.jpg')).size, 4 * 1024 * 1024, 'dans la corbeille, entière');
+  assert.match(readFileSync(join(data, 'Trash/info/vacances.jpg.trashinfo'), 'utf8'), /Path=.*\/Images\/vacances\.jpg\n/);
+  await sizeRow(photo).waitFor({ state: 'detached' });
+  // projet sans git : corbeille seulement, avec l'avertissement
+  await projRow(join(code, 'vieux-projet')).locator('[data-testid="disk-remove"]').click();
+  await projRow(join(code, 'vieux-projet')).waitFor({ state: 'detached', timeout: 20000 });
+  const q = (await asked()).at(-1);
+  assert.deepEqual(q.buttons, ['Annuler', 'Mettre à la corbeille']);
+  assert.match(q.detail, /Attention[\s\S]*vieux-projet : pas de git/);
+  assert.equal(existsSync(join(data, 'Trash/files/vieux-projet/package.json')), true);
+  // chemin jamais listé, envoyé directement au main : refusé
+  assert.equal((await win.evaluate((p) => window.procWatch.disk.remove(p), join(home, 'Documents/rapport.odt'))).status, 'refused');
+  assert.equal(existsSync(join(home, 'Documents/rapport.odt')), true);
+  await shot(win, 'disque-retrait');
 
   console.log('DISK PAGE E2E OK');
 } finally {

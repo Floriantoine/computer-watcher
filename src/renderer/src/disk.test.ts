@@ -167,7 +167,7 @@ test('réponses dans le désordre : seule la dernière requête compte', () => {
 
 test('rien à libérer : la page dit pourquoi ; cache de paquets : chaque choix annonce sa place et sa conséquence', () => {
   const cache = { id: 'pkg-cache' as const, sizeKB: 10_485_760, reclaimKB: 0, at: 1, keeps: { installed: 1_048_576, one: 5_242_880 } };
-  expect(familyNote(cache, 'two')).toMatch(/que ce qui est gardé.*revenir à sa version précédente/);
+  expect(familyNote(cache, 'two')).toMatch(/que ce qui est gardé.*revenir à sa version précédente.*jusqu’à 5,0 Go/);
   expect(familyNote({ ...cache, reclaimKB: 5_242_880 }, 'one')).toMatch(/^Retire aussi les versions précédentes/);
   expect(keepOptions(cache).map((o) => o.text.split(' — ')[1])).toEqual(['rien à libérer', 'libère ≈ 1,0 Go', 'libère ≈ 5,0 Go']);
   expect(familyNote({ id: 'journal', sizeKB: 1, reclaimKB: 0, at: 1 }, 'two')).toMatch(/500 derniers Mo/);

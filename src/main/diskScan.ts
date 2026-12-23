@@ -132,6 +132,10 @@ export function createScanCache(d: ScanCacheDeps) {
     clear() {
       cached = null;
     },
+    /** Corrige l'arbre gardé après un retrait, sans nouveau parcours. */
+    update(fn: (tree: SunNode) => SunNode) {
+      if (cached) cached = { ...cached, tree: fn(cached.tree) };
+    },
     cached: () => cached,
   };
 }

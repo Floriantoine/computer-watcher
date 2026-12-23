@@ -110,7 +110,11 @@ function label(e: HistoryEvent): string {
       return `${m.title} : ${m.body}`;
     }
     case 'disk_clean': {
-      const n = Array.isArray(d.done) ? d.done.length : 0;
+      const done = Array.isArray(d.done) ? d.done.map(String) : [];
+      const n = done.length;
+      const one = n === 1 ? /^(trashed|deleted):.*\/([^/]+)$/.exec(done[0]!) : null;
+      if (one?.[1] === 'trashed') return `Mis à la corbeille : ${one[2]}`;
+      if (one) return `Supprimé : ${one[2]}, ${formatKB(Math.round(Number(d.freedKB) || 0))} libérés`;
       return `Ménage du disque : ${n} élément${n > 1 ? 's' : ''}, ${formatKB(Math.round(Number(d.freedKB) || 0))} libérés`;
     }
     case 'packages_run': {
