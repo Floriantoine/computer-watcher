@@ -176,8 +176,8 @@ const api = {
     extras: (force = false): Promise<ExtrasView> => ipcRenderer.invoke('disk:extras', force),
     /** Défaut des dossiers de projets (parents des projets vus dans l'historique) et dossier personnel. */
     projectRootsDefault: (): Promise<{ home: string; roots: string[] }> => ipcRenderer.invoke('disk:project-roots-default'),
-    /** Disques réels surveillés : taille, libre, place récupérable des familles qui s'y trouvent. */
-    partitions: (): Promise<{ mount: string; sizeKB: number; availKB: number; reclaimKB: number }[]> => ipcRenderer.invoke('disk:partitions'),
+    /** Disques réels surveillés : taille, libre, place récupérable des familles qui s'y trouvent ; `freeOnly` : tailles et libre relus seulement. */
+    partitions: (freeOnly = false): Promise<{ mount: string; sizeKB: number; availKB: number; reclaimKB: number }[]> => ipcRenderer.invoke('disk:partitions', freeOnly),
     /** Ouvre un dossier du soleil dans le gestionnaire de fichiers (dossier réel sous HOME seulement). */
     open: (path: string): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('disk:open', path),
     /** Contenu d'un dossier, du plus gros au plus petit ; `all` : petits éléments compris. */

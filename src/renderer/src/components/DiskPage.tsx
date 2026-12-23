@@ -51,6 +51,33 @@ function PartitionBand({ b }: { b: Band }) {
   );
 }
 
+const BANDS_MS = 2000;
+/** Bandes des disques, relues toutes les 2 s tant que la page est visible ; `view` changé (nouvelle mesure) : tout de suite. */
+function PartitionBands({ view }: { view: FamiliesView | null }) {
+  const [bands, setBands] = useState<Band[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let asking = false;
+    const load = (freeOnly: boolean) => {
+      if (document.hidden || asking) return;
+      asking = true;
+      window.procWatch.disk.partitions(freeOnly).then(
+        (b) => alive && setBands((old) => (JSON.stringify(old) === JSON.stringify(b) ? old : b)),
+        () => alive && setBands((old) => old ?? []),
+      ).finally(() => {
+        asking = false;
+      });
+    };
+    load(false);
+    const t = setInterval(() => load(true), BANDS_MS);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [view]);
+  return <div className="disk-bands">{bands === null ? <div className="chart-empty small">Lecture des partitions…</div> : bands.map((b) => <PartitionBand key={b.mount} b={b} />)}</div>;
+}
+
 /**
  * Page Disque : bandes des partitions, soleil du dossier personnel (dernier parcours connu, refait en arrière-plan),
  * familles récupérables à cocher, puis (lot 2) node_modules inactifs, worktrees fusionnés, dossiers inconnus de ~/.cache
@@ -58,7 +85,6 @@ function PartitionBand({ b }: { b: Band }) {
  * fait confirmer une seule fois et revérifie tout.
  */
 export function DiskPage({ onToast, onOpenSettings }: Props) {
-  const [bands, setBands] = useState<Band[] | null>(null);
   const [view, setView] = useState<FamiliesView | null>(null);
   const [famError, setFamError] = useState<string | null>(null);
   const [scan, setScan] = useState<Scan>({ state: 'running' });
@@ -85,9 +111,6 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
     };
   }, []);
 
-  const loadBands = useCallback(() => {
-    window.procWatch.disk.partitions().then((b) => alive.current && setBands(b), () => alive.current && setBands([]));
-  }, []);
   const loadFamilies = useCallback((force = false) => {
     setFamError(null);
     window.procWatch.disk.families(force).then(
@@ -96,11 +119,10 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
         setView(v);
         const ok = new Set((v.file?.families ?? []).filter((m) => !v.refusals[m.id]).map((m) => m.id));
         setSelected((s) => new Set([...s].filter((id) => ok.has(id))));
-        loadBands();
       },
       (e: unknown) => alive.current && setFamError(ipcErrorMessage(e)),
     );
-  }, [loadBands]);
+  }, []);
   const scanReq = useRef(createLatest()).current;
   const loadScan = useCallback((force = false) => {
     const req = scanReq.next();
@@ -148,11 +170,10 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
     );
   }, [extrasReq]);
   useEffect(() => {
-    loadBands();
     loadFamilies();
     loadScan();
     loadExtras();
-  }, [loadBands, loadFamilies, loadScan, loadExtras]);
+  }, [loadFamilies, loadScan, loadExtras]);
 
   const measures = useMemo(
     () => [...(view?.file?.families ?? [])].map((m) => withKeep(m, keep)).sort((a, b) => (b.reclaimKB ?? -1) - (a.reclaimKB ?? -1) || FAMILIES.findIndex((f) => f.id === a.id) - FAMILIES.findIndex((f) => f.id === b.id)),
@@ -301,7 +322,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
         </button>
       </div>
 
-      <div className="disk-bands">{bands === null ? <div className="chart-empty small">Lecture des partitions…</div> : bands.map((b) => <PartitionBand key={b.mount} b={b} />)}</div>
+      <PartitionBands view={view} />
 
       <div className="disk-main">
         <div className="disk-left">

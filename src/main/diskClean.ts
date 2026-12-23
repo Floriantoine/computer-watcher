@@ -31,6 +31,8 @@ export interface CleanDeps {
   /** Processus de l'utilisateur dont le nom (comm) est dans la liste. */
   procByName(names: readonly string[]): Holder | null;
   statfs(p: string): { availKB: number };
+  /** Fait valider les suppressions par le système de fichiers, pour que `statfs` dise vrai tout de suite (flushFs). */
+  flush?(p: string): Promise<void>;
   /** Tout ce qui a besoin de l'administrateur, en un seul appel (un seul mot de passe). */
   runRoot(req: RootRequest): Promise<RootResults>;
   /** La corbeille contient des fichiers que l'utilisateur ne peut pas supprimer (annoncé dans la confirmation). */

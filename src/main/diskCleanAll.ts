@@ -223,6 +223,8 @@ export async function cleanDisk(req: DiskCleanRequest, d: { fam: CleanDeps; unit
       refused.push({ id: u.id, label: u.label, reason: e instanceof NothingRemovedError ? msg : `${msg} (arrêté ; une partie a pu être supprimée)` });
     }
   }
+  // sans cela, btrfs montrerait encore l'ancienne place libre pendant une trentaine de secondes
+  if (done.length) await Promise.all(points.map((p) => d.fam.flush?.(p)));
   const after = avail();
   const freedKB = Math.max(0, before.reduce<number>((s, b, i) => (b === null || after[i] === null ? s : s + (after[i]! - b)), 0));
   const estimatedKB = done.reduce((t, id) => t + ((isFamilyId(id) ? d.fam.sizes?.[id] : ok.find((u) => u.id === id)?.estimatedKB) ?? 0), 0);

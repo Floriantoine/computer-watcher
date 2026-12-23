@@ -426,6 +426,23 @@ try {
   await win2.waitForFunction(() => /^Parcouru à \d\d:\d\d$/.test(document.querySelector('[data-testid="disk-scan-status"]')?.textContent.trim() ?? ''), null, { timeout: 15000 });
   await shot(win2, 'disque-reouverture');
 
+  // 12) place libre : suit le disque toute seule, sans clic ni nouveau parcours
+  const cost = await win2.evaluate(async () => {
+    const t = performance.now();
+    for (let i = 0; i < 20; i++) await window.procWatch.disk.partitions(true);
+    return (performance.now() - t) / 20;
+  });
+  console.log(`note : place libre relue en ${cost.toFixed(1)} ms`);
+  const band = win2.locator('[data-testid="disk-band"]').first();
+  for (const go of [126, 147]) {
+    await app.evaluate(({ ipcMain }, kb) => {
+      ipcMain.removeHandler('disk:partitions');
+      ipcMain.handle('disk:partitions', () => [{ mount: '/', sizeKB: 445 * 1048576, availKB: kb, reclaimKB: 0 }]);
+    }, go * 1048576);
+    await band.filter({ hasText: `${go},0 Go libres sur 445,0 Go` }).waitFor({ timeout: 6000 });
+  }
+  assert.equal((await kept(win2)).at, scan3.at);
+
   console.log('DISK PAGE E2E OK');
 } finally {
   if (app) {

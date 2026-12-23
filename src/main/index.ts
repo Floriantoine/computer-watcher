@@ -81,6 +81,7 @@ import { parseUserDirs } from '../core/disk/protect';
 import { createMine, mineEvent } from './diskMine';
 import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, withKeep, type FamiliesFile, type FamilyId } from '../core/disk/families';
 import { partitionOf, watchedPartitions } from '../core/disk/partitions';
+import { flushFs } from './diskFlush';
 import { openInFileManager } from './diskOpen';
 import { defaultDu, measureFamilies, readFamiliesFile, writeFamiliesFile } from '../core/disk/measure';
 import { tmpFsStats } from './tmpFsStats';
@@ -900,8 +901,19 @@ ipcMain.handle('disk:families', async (_e, force: unknown) => {
   if (force === true || !f || !(age >= 0 && age < DISK_FAMILIES_MAX_AGE_MS)) return diskFamiliesView(await measureDiskFamilies());
   return diskFamiliesView(f);
 });
+/** Dernières bandes calculées : la page relit leur place libre toutes les 2 s, sans refaire le reste. */
+let diskBands: { mount: string; reclaimKB: number }[] | null = null;
+const withFree = (l: { mount: string; reclaimKB: number }[]) => l.flatMap((b) => {
+  try {
+    const st = statfsSync(b.mount);
+    return [{ ...b, sizeKB: Math.round((st.blocks * st.bsize) / 1024), availKB: Math.round((st.bavail * st.bsize) / 1024) }];
+  } catch {
+    return [];
+  }
+});
 /** Bandes de la page : chaque disque réel surveillé (statfs) et la place récupérable des familles qui s'y trouvent. */
-ipcMain.handle('disk:partitions', () => {
+ipcMain.handle('disk:partitions', (_e, freeOnly: unknown) => {
+  if (freeOnly === true && diskBands) return withFree(diskBands);
   const mi = diskMountinfo();
   const parts = watchedPartitions(mi, (m) => {
     try {
@@ -920,15 +932,10 @@ ipcMain.handle('disk:partitions', () => {
       return false;
     }
   });
-  return parts.flatMap((p) => {
-    try {
-      const st = statfsSync(p.mount);
-      const reclaimKB = fams.reduce((s, m) => (m.reclaimKB !== null && partitionOf(mi, familyPaths(m.id, roots)[0], parts)?.mount === p.mount ? s + m.reclaimKB : s), 0);
-      return [{ mount: p.mount, sizeKB: Math.round((st.blocks * st.bsize) / 1024), availKB: Math.round((st.bavail * st.bsize) / 1024), reclaimKB }];
-    } catch {
-      return [];
-    }
-  });
+  diskBands = parts.map((p) => ({
+    mount: p.mount, reclaimKB: fams.reduce((s, m) => (m.reclaimKB !== null && partitionOf(mi, familyPaths(m.id, roots)[0], parts)?.mount === p.mount ? s + m.reclaimKB : s), 0),
+  }));
+  return withFree(diskBands);
 });
 /** « Ouvrir dans le gestionnaire de fichiers » : dossier réel sous HOME seulement. */
 ipcMain.handle('disk:open', (_e, path: unknown) => openInFileManager(path, { home: homedir() }));
@@ -1057,6 +1064,7 @@ const diskMine = createMine({
     diskScans.moved(e.path, e.sizeKB, e.to === 'trash' ? join(diskRoots().dataHome, 'Trash', 'files') : undefined);
     diskExtras.invalidate();
     if (e.to === 'trash') void measureDiskFamilies();
+    else void flushFs(homedir());
     try {
       mkdirSync(data, { recursive: true });
       appendFileSync(appEventsPath(data), formatAppEvent(mineEvent(e, Date.now())));
@@ -1089,6 +1097,7 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
       },
       dirUser,
       procByName: (names) => realProcByName(names),
+      flush: flushFs,
       statfs: (p) => {
         const st = statfsSync(p);
         return { availKB: Math.round((st.bavail * st.bsize) / 1024) };

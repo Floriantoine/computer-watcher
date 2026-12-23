@@ -62,6 +62,27 @@ function unit(id: string, o: Partial<CleanUnit> & { checks?: (string | null)[] }
 }
 
 describe('cleanDisk', () => {
+  test('place libérée mesurée après validation du disque (btrfs) ; rien de fait : aucune validation', async () => {
+    const { roots } = fakeHome();
+    let free = 1000;
+    let removed = false;
+    const flushed: string[] = [];
+    const { d } = famDeps(roots, {
+      statfs: () => ({ availKB: free }),
+      flush: async (p) => {
+        flushed.push(p);
+        if (removed) free = 9000;
+      },
+    });
+    const a = unit('cache:outil', { run: async () => ((removed = true), null) });
+    expect((await cleanDisk({ ...empty, cacheDirs: ['outil'] }, { fam: d, units: [a.u] })).freedKB).toBe(8000);
+    expect(flushed.length).toBeGreaterThan(0);
+    flushed.length = 0;
+    const b = unit('cache:pris', { checks: [null, 'utilisé'] });
+    expect((await cleanDisk({ ...empty, cacheDirs: ['pris'] }, { fam: d, units: [b.u] })).done).toEqual([]);
+    expect(flushed).toEqual([]);
+  });
+
   test('familles et unités : une seule confirmation (chemins, détails, refus, définitif), tout exécuté', async () => {
     const { home, roots } = fakeHome();
     const { d, asked } = famDeps(roots);
