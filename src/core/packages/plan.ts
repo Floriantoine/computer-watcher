@@ -1,9 +1,9 @@
 // De la demande du renderer au plan exécuté par le main : validation, solutions des blocages, texte de la confirmation.
 import { assumeArg, isPkgName } from './parse';
-import type { Blocker, BlockerSolution, PackagesCheck, PackagesRequest, PkgSource, PkgUpdate, SnapshotTool, SolutionKind } from './types';
+import type { Blocker, BlockerSolution, DropPlan, PackagesCheck, PackagesRequest, PkgSource, PkgUpdate, SnapshotTool, SolutionKind } from './types';
 
 const MAX_ITEMS = 5000;
-const isIds = (v: unknown): v is string[] => Array.isArray(v) && v.length <= MAX_ITEMS && v.every((x) => typeof x === 'string' && x.length <= 320);
+export const isIds = (v: unknown): v is string[] => Array.isArray(v) && v.length <= MAX_ITEMS && v.every((x) => typeof x === 'string' && x.length <= 320);
 const KINDS: readonly SolutionKind[] = ['remove', 'bridge', 'replace'];
 
 export function isPackagesRequest(v: unknown): v is PackagesRequest {
@@ -101,6 +101,22 @@ const list = (names: string[], max = 6) => `${names.slice(0, max).join(', ')}${n
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
 
 export const SNAPSHOT_LABELS: Record<SnapshotTool, string> = { timeshift: 'Timeshift', snapper: 'Snapper' };
+
+/** Confirmation du retrait de paquets inutilisés : la liste entière, dépendances comprises. */
+export function dropConfirmation(p: DropPlan, size: string): { message: string; detail: string; confirm: string } {
+  const more = p.packages.map((x) => x.name).filter((n) => !p.targets.includes(n));
+  const n = p.packages.length;
+  return {
+    message: n === 1 ? `Retirer ${p.packages[0]!.name} ?` : `Retirer ${n} paquets ?`,
+    detail: [
+      `Plus aucun paquet installé ne s’en sert : ${p.targets.join(', ')}.`,
+      ...(more.length ? [`Partent avec eux, parce qu’ils ne servaient qu’à eux : ${more.join(', ')}.`] : []),
+      `Place libérée : ≈ ${size}. Tes fichiers personnels ne sont pas touchés, et un paquet retiré peut être réinstallé.`,
+      'Le mot de passe administrateur est demandé une seule fois.',
+    ].join('\n\n'),
+    confirm: 'Retirer',
+  };
+}
 
 /** Texte de la confirmation native : tout ce qui va changer, retraits compris. */
 export function planConfirmation(p: Plan): { message: string; detail: string; confirm: string } {

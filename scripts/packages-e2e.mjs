@@ -1,5 +1,5 @@
 // Page Paquets de bout en bout, mises à jour simulées : vérification, blocage, « Tout mettre à jour », progression, correctifs
-// automatiques, question sur une clé, bilan, historique, section, paquet seul, annulation, fermeture pendant une mise à jour.
+// automatiques, question sur une clé, bilan, retrait d'un paquet inutilisé, historique, section, paquet seul, annulation, fermeture pendant une mise à jour.
 // Usage : npm run test:packages (une minute environ)
 //
 // Rien de réel n'est touché : PROC_WATCH_PACKAGES_FAKE (hors paquet seulement) remplace pkexec, pacman, yay et flatpak ; HOME et
@@ -128,6 +128,14 @@ async function everything() {
     await w.click('[data-testid="packages-pick-all"]');
     await w.waitForSelector('[data-testid="packages-run-all"]:not([disabled])');
     assert.equal(await w.locator(`${aur} .pk-row input:checked`).count(), 2);
+    // paquet inutilisé : retiré sur place, une seule boîte qui dit tout ce qui part
+    await t.reply(1);
+    await w.click('[data-testid="packages-drop"]');
+    await w.waitForFunction(() => !document.querySelector('[data-id="gcc14-libs"]'), null, { timeout: 15_000 });
+    assert.match((await t.boxes()).at(-1).detail, /gcc14-libs[\s\S]*libmpc/);
+    assert.match(await w.innerText('body'), /2 paquets retirés/);
+    assert.equal(await w.$('[data-testid="packages-unused"]'), null);
+    await phase(w, 'idle');
     await w.click('[data-testid="packages-tab-history"]');
     await w.waitForSelector('[data-testid="packages-history-entry"]');
     assert.match(await w.textContent('.pk-entry.kind-app'), /depuis cette page/);

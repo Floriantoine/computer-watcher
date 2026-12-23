@@ -19,7 +19,7 @@ function setup(x: Partial<PackagesDeps> = {}) {
   };
   const base: PackagesDeps = {
     check: none, simulate: none, installed: none, openSession: none, elevator: none, helper: () => null, runUser: none, flatpak: '/usr/bin/flatpak', mirrorTool: () => null, kernelGone: () => false, activity: () => null, seenBeforeBoot: async () => null,
-    confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
+    dropPlan: none, confirmDrop: async () => (seen.confirmed++, true), confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
     onView: (v) => {
       if (v.fixing) seen.fixing.push(v.fixing);
       if (v.problem) {
@@ -35,6 +35,39 @@ function setup(x: Partial<PackagesDeps> = {}) {
   return { pk, seen, done };
 }
 const everything = { pacman: 'all', aur: ['argagg', 'visual-studio-code-bin', 'tidal-hifi'], flatpak: fakeCheck(0).sources.flatpak.updates.map((u) => u.id), solutions: {}, snapshot: true };
+
+describe('retirer les paquets inutilisés', () => {
+  it('une confirmation, un mot de passe, dépendances comprises, et la liste se rafraîchit', async () => {
+    const { pk, seen } = setup();
+    await pk.refresh();
+    expect(await pk.drop(['gcc14-libs'])).toEqual({ done: true, removed: ['gcc14-libs', 'libmpc'], sizeKB: 135_000 });
+    expect([seen.confirmed, seen.opened, pk.busy()]).toEqual([1, 1, false]);
+    expect((await pk.refresh()).sources.aur.updates.map((u) => u.name)).not.toContain('gcc14-libs');
+  });
+  it('jamais un paquet qui sert, ni un identifiant inconnu ; refus et échecs expliqués, rien de lancé', async () => {
+    const { pk, seen } = setup();
+    expect((await pk.drop(['gcc14-libs'])).done).toBe(false); // aucune vérification
+    await pk.refresh();
+    for (const ids of [['argagg'], ['gcc14-libs', 'tidal-hifi'], ['vim'], ['absent']]) expect(await pk.drop(ids)).toEqual({ done: false, message: expect.stringContaining('actualise') });
+    await expect(pk.drop([])).rejects.toThrow('refusée');
+    await expect(pk.drop('gcc14-libs')).rejects.toThrow('refusée');
+    expect([seen.confirmed, seen.opened]).toEqual([0, 0]);
+    const no = setup({ confirmDrop: async () => false });
+    await no.pk.refresh();
+    expect(await no.pk.drop(['gcc14-libs'])).toEqual({ done: false, message: null });
+    expect(no.seen.opened).toBe(0);
+    const vital = setup({ dropPlan: async () => 'emporterait systemd' });
+    await vital.pk.refresh();
+    expect(await vital.pk.drop(['gcc14-libs'])).toEqual({ done: false, message: 'emporterait systemd' });
+    expect([vital.seen.confirmed, vital.pk.busy()]).toEqual([0, false]);
+  });
+  it('pacman refuse : son message, et rien n’est annoncé comme retiré', async () => {
+    const run = async (_v: string, _a: unknown, on: { line?: (l: string) => void } = {}) => (on.line?.('error: failed to prepare transaction (could not satisfy dependencies)'), 71);
+    const { pk } = setup({ openSession: async () => ({ ok: true, session: { alive: () => true, end() {}, cancel() {}, run } as unknown as RootSession }) });
+    await pk.refresh();
+    expect(await pk.drop(['gcc14-libs'])).toEqual({ done: false, message: expect.stringMatching(/Rien n’a été retiré.*could not satisfy/) });
+  });
+});
 
 describe('tout mettre à jour', () => {
   it('une confirmation, une authentification, erreurs corrigées d’office, question posée seulement pour la clé', async () => {

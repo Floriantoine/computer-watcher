@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPlan, isPackagesRequest, needsRoot, planConfirmation } from './plan';
+import { buildPlan, dropConfirmation, isPackagesRequest, needsRoot, planConfirmation } from './plan';
 import type { Blocker, PackagesCheck, PackagesRequest, PkgUpdate } from './types';
 
 const u = (name: string, x: Partial<PkgUpdate> = {}): PkgUpdate => ({ id: name, name, label: name, from: '1', to: '2', sizeKB: 1, repo: 'extra', ...x });
@@ -60,4 +60,11 @@ describe('buildPlan', () => {
 it('isPackagesRequest refuse tout ce qui n’a pas la forme attendue', () => {
   expect(isPackagesRequest(req({ pacman: 'all', solutions: { a: 'remove' } }))).toBe(true);
   for (const bad of [null, [], {}, req({ pacman: 'tout' as never }), req({ aur: [1] as never }), req({ solutions: { a: 'x' as never } }), req({ solutions: { '-x': 'remove' } })]) expect(isPackagesRequest(bad)).toBe(false);
+});
+
+it('retrait : tout ce qui part est écrit', () => {
+  const c = dropConfirmation({ targets: ['webkit2gtk', 'argagg'], packages: ['webkit2gtk', 'libsoup', 'argagg'].map((name) => ({ name, sizeKB: 1 })) }, '144 Mo');
+  expect(c.message).toBe('Retirer 3 paquets ?');
+  expect(c.detail).toMatch(/s’en sert : webkit2gtk, argagg\.[\s\S]*qu’à eux : libsoup\.[\s\S]*144 Mo[\s\S]*une seule fois/);
+  expect(dropConfirmation({ targets: ['argagg'], packages: [{ name: 'argagg', sizeKB: 1 }] }, '4 Mo')).toMatchObject({ message: 'Retirer argagg ?', detail: expect.not.stringContaining('Partent') });
 });

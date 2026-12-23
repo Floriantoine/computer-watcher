@@ -153,7 +153,11 @@ export interface Problem {
   remedy: Remedy | null;
 }
 
-export type PackagesPhase = 'idle' | 'checking' | 'auth' | 'running';
+/** Retrait de paquets inutilisés, simulé par pacman : `packages` compte aussi les dépendances qui ne servaient qu'à eux. */
+export interface DropPlan { targets: string[]; packages: { name: string; sizeKB: number }[] }
+export type DropOutcome = { done: true; removed: string[]; sizeKB: number } | { done: false; message: string | null };
+
+export type PackagesPhase = 'idle' | 'checking' | 'auth' | 'running' | 'removing';
 export interface PackagesView {
   phase: PackagesPhase;
   /** Échec en attente d'une réponse (corriger ou passer) : la mise à jour est en pause. */

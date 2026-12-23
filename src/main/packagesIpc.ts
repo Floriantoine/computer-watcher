@@ -8,15 +8,16 @@ import { join } from 'node:path';
 import type { BrowserWindow, IpcMain, MessageBoxOptions } from 'electron';
 import { historyView, type HistoryView, type RunRecord } from '../core/packages/history';
 import { parseInstalled } from '../core/packages/parse';
-import { planConfirmation } from '../core/packages/plan';
+import { dropConfirmation, planConfirmation } from '../core/packages/plan';
 import { seenBeforeBoot } from '../core/packages/warnings';
 import type { PkgUpdate, RunSummary } from '../core/packages/types';
 import { appEventsPath } from '../core/paths';
 import { formatAppEvent, type PackagesRunEvent } from '../core/history/events';
+import { fmtKB } from './diskClean';
 import { PKEXEC } from './earlyoom';
 import { createPackages, type Packages, type PackagesDeps } from './packages';
 import { createActivity } from './packagesActivity';
-import { checkPackages, findHelper, preflight, realCheckDeps, runTool, toolEnv } from './packagesCheck';
+import { checkPackages, dropPlan, findHelper, preflight, realCheckDeps, runTool, toolEnv } from './packagesCheck';
 import { startElevator } from './packagesElevate';
 import { fakeDeps } from './packagesFake';
 import { SESSION_ARGV0, SESSION_SCRIPT, lineSplitter, openSession } from './packagesSession';
@@ -118,6 +119,11 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
       const c = planConfirmation(plan);
       return (await o.messageBox({ type: 'question', title: 'Mises à jour', message: c.message, detail: c.detail, buttons: ['Annuler', c.confirm], defaultId: 0, cancelId: 0, noLink: true })) === 1;
     },
+    dropPlan: (names) => dropPlan(checkDeps, names),
+    confirmDrop: async (plan) => {
+      const c = dropConfirmation(plan, fmtKB(plan.packages.reduce((s, p) => s + p.sizeKB, 0)));
+      return (await o.messageBox({ type: 'question', title: 'Paquets inutilisés', message: c.message, detail: c.detail, buttons: ['Annuler', c.confirm], defaultId: 0, cancelId: 0, noLink: true })) === 1;
+    },
     openSession: (signal) => openSession(spawnSession, signal),
     elevator: (x) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -162,6 +168,7 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
   o.ipcMain.handle('packages:get', () => ({ view: pkgs.view(), progress: pkgs.progress() }));
   o.ipcMain.handle('packages:check', () => pkgs.refresh());
   o.ipcMain.handle('packages:run', (_e, req: unknown) => pkgs.run(req));
+  o.ipcMain.handle('packages:drop', (_e, ids: unknown) => pkgs.drop(ids));
   o.ipcMain.handle('packages:answer', (_e, yes: unknown) => pkgs.answer(yes === true));
   o.ipcMain.handle('packages:history', async (_e, query: unknown): Promise<HistoryView> => {
     const text = (p: string) => readFile(p, 'utf8').catch(() => '');

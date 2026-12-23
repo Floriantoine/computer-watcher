@@ -77,6 +77,11 @@ try {
     writeFileSync(r.lock, '');
     const c = record();
     assert.equal(await o.session.run('aur-mark', ['asdeps', 'jq'], c.on), 0, c.log.lines.join('\n'));
+    // paquet inutilisé retiré depuis la page
+    assert.equal(await o.session.run('aur-drop', ['jq'], c.on), 0, c.log.lines.join('\n'));
+    assert.doesNotMatch(r.q(), /^jq /m);
+    assert.match(r.q(), /^ripgrep /m);
+    assert.equal(await o.session.run('aur-drop', ['--root=/']), 64);
     assert.ok(c.log.lines.some((l) => l.startsWith('Verrou périmé')));
     assert.ok(!existsSync(r.lock));
     o.session.end();

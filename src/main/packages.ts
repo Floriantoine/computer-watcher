@@ -2,13 +2,13 @@
 // correction automatique des échecs connus. Toute la mécanique système est injectée (voir packagesIpc) : rien ici ne lance
 // de processus, ce qui rend chaque chemin testable.
 import { diagnose, lastError, snapshotProblem } from '../core/packages/remedies';
-import { buildPlan, isPackagesRequest, needsRoot, planSize, recommended, type Plan } from '../core/packages/plan';
+import { buildPlan, isIds, isPackagesRequest, needsRoot, planSize, recommended, type Plan } from '../core/packages/plan';
 import { createProgress, type LaneState, type ProgressView } from '../core/packages/progress';
 import { explainHook, warningKey } from '../core/packages/warnings';
 import type { Activity } from './packagesActivity';
 import { stripAnsi } from '../core/packages/parse';
 import type {
-  ApplyOutcome, AurHelper, ConsoleLine, Fix, PackagesCheck, PackagesView, PkgSource, PkgUpdate, Preflight, Problem, Remedy, RunSummary, SourceResult,
+  ApplyOutcome, AurHelper, ConsoleLine, DropOutcome, DropPlan, Fix, PackagesCheck, PackagesView, PkgSource, PkgUpdate, Preflight, Problem, Remedy, RunSummary, SourceResult,
 } from '../core/packages/types';
 import type { Elevator, ElevatedOrder } from './packagesElevate';
 import { SESSION_CODES, type RootSession, type SessionOpening } from './packagesSession';
@@ -21,6 +21,9 @@ export interface PackagesDeps {
   /** Paquets installés : nom → version. */
   installed(): Promise<Map<string, string>>;
   confirm(plan: Plan): Promise<boolean>;
+  /** Simulation du retrait de paquets inutilisés ; un texte : pourquoi il est impossible. */
+  dropPlan(names: readonly string[]): Promise<DropPlan | string>;
+  confirmDrop(plan: DropPlan): Promise<boolean>;
   openSession(signal: AbortSignal): Promise<SessionOpening>;
   elevator(o: { helperPid: () => number | null; overwrite: () => readonly string[]; run: (x: ElevatedOrder) => Promise<number | null>; onRefused: (argv: string[]) => void }): Elevator;
   helper(): { name: AurHelper; path: string } | null;
@@ -94,7 +97,7 @@ export function createPackages(d: PackagesDeps) {
   const publish = () => d.onView(view());
 
   async function refresh(): Promise<PackagesCheck> {
-    if (phase === 'auth' || phase === 'running') {
+    if (phase === 'auth' || phase === 'running' || phase === 'removing') {
       if (check) return check;
       throw new Error('Une mise à jour est en cours.');
     }
@@ -539,10 +542,51 @@ export function createPackages(d: PackagesDeps) {
     return { started: true };
   }
 
+  /** Retrait de paquets que plus rien n'utilise, d'après la dernière vérification ; simulé, confirmé, puis un seul mot de passe. */
+  async function drop(ids: unknown): Promise<DropOutcome> {
+    if (!isIds(ids) || !ids.length) throw new Error('Demande refusée');
+    const no = (message: string | null): DropOutcome => ({ done: false, message });
+    if (phase !== 'idle') return no(phase === 'checking' ? 'Vérification en cours : réessaie dans un instant.' : 'Une opération est déjà en cours.');
+    const unused = new Set(check?.sources.aur.updates.filter((u) => u.orphan).map((u) => u.id));
+    if (ids.some((id) => !unused.has(id))) return no('La liste a changé : actualise la vérification.');
+    phase = 'auth';
+    publish();
+    let out: DropOutcome;
+    try {
+      out = await dropNow(ids, no);
+    } catch (e) {
+      out = no((e as Error).message);
+    }
+    session?.end();
+    session = null;
+    phase = 'idle';
+    publish();
+    if (out.done) void refresh().catch(() => {});
+    return out;
+  }
+  async function dropNow(names: string[], no: (m: string | null) => DropOutcome): Promise<DropOutcome> {
+    const plan = await d.dropPlan(names);
+    if (typeof plan === 'string') return no(plan);
+    if (!(await d.confirmDrop(plan))) return no(null);
+    const o = await d.openSession(new AbortController().signal);
+    if (!o.ok) return no(o.message);
+    session = o.session;
+    phase = 'removing';
+    publish();
+    const lines: string[] = [];
+    const code = await session.run('aur-drop', plan.targets, { line: (l) => lines.push(l) });
+    if (code === SESSION_CODES.locked) return no('Un autre gestionnaire de paquets travaille : réessaie quand il aura fini.');
+    const left = await d.installed();
+    const removed = plan.packages.filter((p) => !left.has(p.name));
+    if (code !== 0 || !removed.length) return no(`Rien n’a été retiré : ${lastError(lines.join('\n')) || 'la session administrateur s’est arrêtée.'}`);
+    return { done: true, removed: removed.map((p) => p.name), sizeKB: removed.reduce((s, p) => s + p.sizeKB, 0) };
+  }
+
   return {
     view,
+    drop,
     progress: () => progress?.view() ?? null,
-    busy: () => phase === 'auth' || phase === 'running',
+    busy: () => phase === 'auth' || phase === 'running' || phase === 'removing',
     refresh,
     run,
     /** Réponse à la question en cours. */

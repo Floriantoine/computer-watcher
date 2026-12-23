@@ -8,7 +8,7 @@ import type { FamiliesFile, FamilyId } from '../core/disk/families';
 import type { DiskCleanAllResult, DiskCleanRequest, ExtrasView } from '../core/disk/extras';
 import type { EarlyoomReminderKind, EarlyoomSetupMode } from '../core/earlyoomSetup';
 import type { AboutInfo, AutostartInfo, InstallOutcome, OnboardingInfo, UninstallItem, UninstallOptions, UninstallResult } from '../core/onboarding';
-import type { ApplyOutcome, ConsoleLine, PackagesCheck, PackagesRequest, PackagesView } from '../core/packages/types';
+import type { ApplyOutcome, ConsoleLine, DropOutcome, PackagesCheck, PackagesRequest, PackagesView } from '../core/packages/types';
 import type { HistoryView } from '../core/packages/history';
 import type { ProgressView } from '../core/packages/progress';
 import type { MigrationReport } from '../core/nameMigration';
@@ -204,6 +204,8 @@ const api = {
     run: (req: PackagesRequest): Promise<ApplyOutcome> => ipcRenderer.invoke('packages:run', req),
     /** Réponse à un correctif qui demande un accord. */
     answer: (yes: boolean): Promise<void> => ipcRenderer.invoke('packages:answer', yes),
+    /** Retire des paquets que plus rien n'utilise (identifiants de la dernière vérification). */
+    drop: (ids: string[]): Promise<DropOutcome> => ipcRenderer.invoke('packages:drop', ids),
     /** Arrête ce qui peut l'être sans risque (jamais une installation commencée). */
     cancel: (): Promise<void> => ipcRenderer.invoke('packages:cancel'),
     /** Historique et statistiques, depuis le journal de pacman ; `query` : un paquet dans tout l'historique. */

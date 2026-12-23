@@ -8,7 +8,7 @@ import {
   parseInstalled, parsePrinted, parseUpdates, stripAnsi, type PkgInfo, type PrintedPkg,
 } from '../core/packages/parse';
 import { lastError } from '../core/packages/remedies';
-import type { AurHelper, Blocker, BlockerSolution, PackagesCheck, PkgSource, PkgUpdate, Preflight, SourceState } from '../core/packages/types';
+import type { AurHelper, Blocker, BlockerSolution, DropPlan, PackagesCheck, PkgSource, PkgUpdate, Preflight, SourceState } from '../core/packages/types';
 
 export interface ToolResult { code: number; stdout: string; stderr: string; timedOut: boolean }
 export type RunTool = (bin: string, args: string[], opts?: { timeout?: number; env?: Record<string, string> }) => Promise<ToolResult>;
@@ -141,6 +141,17 @@ async function removal(d: CheckDeps, pacman: string, pkg: string): Promise<Block
   const packages = r.stdout.split('\n').map((l) => l.trim()).filter(isPkgName);
   if (r.code !== 0 || !packages.length || packages.some((p) => VITAL.test(p))) return null;
   return { kind: 'remove', packages, targets, harmless: [...seen.values()].every((i) => !i.explicit) };
+}
+
+/** Ce que `pacman -Rsu` retirerait vraiment ; un texte : pourquoi rien ne sera retiré. */
+export async function dropPlan(d: CheckDeps, names: readonly string[]): Promise<DropPlan | string> {
+  const r = await d.run(d.bin('pacman')!, ['-Rsu', '--print', '--print-format', '%n %s', '--', ...names], { env: { LC_ALL: 'C' } });
+  if (r.code !== 0) return failure(r, 'pacman');
+  const packages = [...r.stdout.matchAll(/^(\S+) (\d+)$/gm)].filter((m) => isPkgName(m[1]!)).map((m) => ({ name: m[1]!, sizeKB: Math.round(Number(m[2]) / 1024) }));
+  const vital = packages.find((p) => VITAL.test(p.name));
+  if (vital) return `Ce retrait emporterait ${vital.name}, dont le système a besoin : rien n’a été fait.`;
+  const targets = names.filter((n) => packages.some((p) => p.name === n));
+  return targets.length ? { targets, packages } : 'Un autre paquet s’en sert de nouveau : actualise la vérification.';
 }
 
 /**

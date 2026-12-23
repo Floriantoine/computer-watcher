@@ -51,7 +51,7 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
   const all = new Map(Object.values(base.sources).flatMap((s) => s.updates.map((u) => [u.name, u] as const)));
   const done = (n: string) => versions.set(n, all.get(n)?.to ?? '2');
   const left = (c: PackagesCheck): PackagesCheck => {
-    for (const s of Object.values(c.sources)) s.updates = s.updates.filter((u) => versions.get(u.name) !== u.to);
+    for (const s of Object.values(c.sources)) s.updates = s.updates.filter((u) => versions.has(u.name) && versions.get(u.name) !== u.to);
     if (!c.sources.pacman.updates.length) c.preflight = null;
     return c;
   };
@@ -117,6 +117,10 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
         return 0;
       }
       await wait(400);
+      if (verb === 'aur-drop') {
+        await wait(900);
+        for (const n of [...args, 'libmpc']) versions.delete(n);
+      }
       if (verb === 'snapshot') {
         await wait(900);
         on.line?.("Tagged snapshot '2026-12-23_10-00-00': ondemand");
@@ -133,6 +137,7 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
     },
     simulate: async () => fakeCheck(0).preflight!,
     installed: async () => new Map(versions),
+    dropPlan: async (names) => ({ targets: [...names], packages: [...names, 'libmpc'].map((name, i) => ({ name, sizeKB: 90_000 / (i + 1) })) }),
     openSession: async () => {
       await wait(700);
       return { ok: true, session: session() };

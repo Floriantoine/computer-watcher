@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpCircle, Camera, CheckCircle2, ChevronDown, ChevronRight, Package, RefreshCw, RotateCcw, TriangleAlert, Wrench } from 'lucide-react';
+import { ArrowUpCircle, Camera, CheckCircle2, ChevronDown, ChevronRight, Package, RefreshCw, RotateCcw, Trash2, TriangleAlert, Wrench } from 'lucide-react';
 import type { ProgressView } from '../../../core/packages/progress';
 import { PKG_SOURCES, type ConsoleLine, type PackagesCheck, type PackagesRequest, type PackagesView, type PkgSource, type PkgUpdate, type RunSummary } from '../../../core/packages/types';
 import { formatAge, formatKB } from '../format';
@@ -81,10 +81,12 @@ interface SectionProps {
   onToggle: (id: string) => void;
   onToggleAll: (ids: string[], on: boolean) => void;
   onRun: (r: PackagesRequest) => void;
+  onDrop: (ids: string[]) => void;
+  removing: boolean;
   solutions: Solutions;
   snapshot: boolean;
 }
-export function Section({ check, source, off, query, busy, blocked, onToggle, onToggleAll, onRun, solutions, snapshot }: SectionProps) {
+export function Section({ check, source, off, query, busy, blocked, onToggle, onToggleAll, onRun, onDrop, removing, solutions, snapshot }: SectionProps) {
   const st = check.sources[source];
   const [open, setOpen] = useState(source !== 'pacman');
   const [all, setAll] = useState(false);
@@ -93,6 +95,7 @@ export function Section({ check, source, off, query, busy, blocked, onToggle, on
   const kb = st.updates.reduce((n, u) => n + (source !== 'pacman' && off.has(u.id) ? 0 : u.sizeKB ?? 0), 0);
   const shown = open || query !== '';
   const Chevron = shown ? ChevronDown : ChevronRight;
+  const unused = st.updates.filter((u) => u.orphan);
   const ticked = rows.filter((u) => !off.has(u.id)).length;
   const row = (u: PkgUpdate) => (
     <li key={u.id} className="pk-row" data-testid="packages-row" data-id={u.id}>
@@ -105,6 +108,11 @@ export function Section({ check, source, off, query, busy, blocked, onToggle, on
       </span>
       <span className="mono ver">{versionText(u.from, u.to)}</span>
       <span className="mono size">{u.sizeKB ? formatKB(u.sizeKB) : ''}</span>
+      {u.orphan ? (
+        <button className="pk-one pk-drop" disabled={busy} title="Retirer ce paquet" aria-label={`Retirer ${u.label}`} onClick={() => onDrop([u.id])}>
+          <Trash2 size={14} strokeWidth={2} />
+        </button>
+      ) : <span />}
       <button className="pk-one" disabled={busy} title={source === 'pacman' ? 'Ce paquet seulement (mise à jour partielle, déconseillée)' : 'Ce paquet seulement'} aria-label={`Mettre à jour ${u.label}`} onClick={() => onRun(requestForOne(source, u.id, snapshot))}>
         <ArrowUpCircle size={14} strokeWidth={2} />
       </button>
@@ -137,6 +145,20 @@ export function Section({ check, source, off, query, busy, blocked, onToggle, on
       </div>
       {st.unavailable && <p className="sub">{st.unavailable}</p>}
       {st.error && <p className="pk-why">{st.error}</p>}
+      {shown && unused.length > 0 && (
+        <div className="pk-unused" data-testid="packages-unused">
+          <p>
+            <b>{unused.length > 1 ? `${unused.length} paquets inutilisés` : `${unused[0]!.label} est inutilisé`}</b>
+            {unused.length > 1
+              ? 'Un autre logiciel les avait fait installer, et plus aucun paquet ne s’en sert. Mieux vaut les retirer que les recompiler à chaque mise à jour.'
+              : 'Un autre logiciel l’avait fait installer, et plus aucun paquet ne s’en sert. Mieux vaut le retirer que le recompiler à chaque mise à jour.'}
+            <small>À garder seulement si un programme installé à la main, hors de pacman, en a besoin.</small>
+          </p>
+          <button data-testid="packages-drop" disabled={busy} onClick={() => onDrop(unused.map((u) => u.id))}>
+            <Trash2 size={14} strokeWidth={2} /> {removing ? 'Retrait en cours…' : unused.length > 1 ? `Retirer les ${unused.length}…` : 'Retirer…'}
+          </button>
+        </div>
+      )}
       {shown && rows.length > 0 && <ul className="pk-rows">{(all ? rows : rows.slice(0, FIRST_ROWS)).map(row)}</ul>}
       {shown && !all && rows.length > FIRST_ROWS && <button className="pk-more" onClick={() => setAll(true)}>Afficher les {rows.length - FIRST_ROWS} autres</button>}
     </section>
@@ -189,6 +211,15 @@ export function PackagesPage({ view, onToast }: Props) {
     setLines([]);
     window.procWatch.packages.run(r).then(
       (o) => !o.started && o.message && onToast?.(o.message, 'error'),
+      (e: unknown) => onToast?.(ipcErrorMessage(e), 'error'),
+    );
+  };
+  const drop = (ids: string[]) => {
+    window.procWatch.packages.drop(ids).then(
+      (o) => {
+        if (o.done) onToast?.(`${o.removed.length} paquet${o.removed.length > 1 ? 's' : ''} retiré${o.removed.length > 1 ? 's' : ''}, ${formatKB(o.sizeKB)} libérés.`, 'info');
+        else if (o.message) onToast?.(o.message, 'error');
+      },
       (e: unknown) => onToast?.(ipcErrorMessage(e), 'error'),
     );
   };
@@ -266,7 +297,7 @@ export function PackagesPage({ view, onToast }: Props) {
             <Blockers check={check} solutions={solutions} onPick={(pkg, kind) => setSolutions((s) => ({ ...s, [pkg]: kind }))} />
             {total > 12 && <input className="pk-search" type="search" placeholder="Chercher un paquet" aria-label="Chercher un paquet" value={query} onChange={(e) => setQuery(e.target.value)} />}
             {PKG_SOURCES.map((s) => (
-              <Section key={s} check={check} source={s} off={off} query={query} busy={busy} blocked={blocked} onToggle={toggle} onToggleAll={toggleAll} onRun={run} solutions={solutions} snapshot={snapshot} />
+              <Section key={s} check={check} source={s} off={off} query={query} busy={busy} blocked={blocked} onToggle={toggle} onToggleAll={toggleAll} onRun={run} onDrop={drop} removing={phase === 'removing'} solutions={solutions} snapshot={snapshot} />
             ))}
           </>
         )}

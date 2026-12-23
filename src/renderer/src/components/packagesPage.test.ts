@@ -45,6 +45,8 @@ describe('page', () => {
     expect(heroText(unused, 0)).toMatchObject({ title: 'Tout ce qui te sert est à jour', done: true });
     const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check: unused, last: null } }));
     expect(html).toContain('data-testid="packages-pick-all"');
+    expect(html).toMatch(/data-testid="packages-unused"[\s\S]*gcc14-libs est inutilisé[\s\S]*plus aucun paquet ne s’en sert[\s\S]*data-testid="packages-drop"/);
+    expect(html.match(/aria-label="Retirer /g)).toHaveLength(1);
     expect(html).not.toContain('data-testid="packages-run-all"');
     expect(heroText(unused, 1)).toEqual({ title: 'mise à jour prête', hint: null, done: false });
     expect(heroText(check, 0)).toMatchObject({ title: 'Rien de coché', done: false });

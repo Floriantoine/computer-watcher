@@ -44,8 +44,13 @@
 .pk-ok { display: inline-flex; align-items: center; gap: 5px; color: var(--success); font-size: 12px; }
 .pk-all { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--label); cursor: pointer; }
 .pk-all input { margin: 0; accent-color: var(--accent); }
+.pk-unused { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 10px 0 2px; padding: 11px 13px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 10px; background: rgba(255, 255, 255, 0.025); }
+.pk-unused p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-2); }
+.pk-unused b { display: block; color: var(--text); font-weight: 600; }
+.pk-unused small { display: block; color: var(--label); font-size: 11.5px; }
+.pk-unused button { flex: none; display: inline-flex; align-items: center; gap: 7px; }
 .pk-rows { list-style: none; margin: 8px 0 0; padding: 0; max-height: 420px; overflow-y: auto; }
-.pk-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) 72px 30px; gap: 10px; align-items: center; padding: 4px 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.045); }
+.pk-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) 72px 26px 30px; gap: 10px; align-items: center; padding: 4px 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.045); }
 .pk-row:last-child { border-bottom: none; }
 .pk-row input { margin: 0; accent-color: var(--accent); }
 .pk-row .name { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12.5px; }

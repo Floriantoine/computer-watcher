@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkPackages, findSnapshotTool, type CheckDeps, type ToolResult } from './packagesCheck';
+import { checkPackages, findSnapshotTool, type CheckDeps, type ToolResult, dropPlan } from './packagesCheck';
 
 let dir = '';
 afterEach(() => dir && rmSync(dir, { recursive: true, force: true }));
@@ -67,6 +67,14 @@ describe('checkPackages', () => {
     const c = await checkPackages(deps((b) => (b.endsWith('checkupdates') ? { code: 2 } : b.endsWith('yay') ? { code: 1 } : null)));
     expect(Object.values(c.sources).map((s) => [s.updates.length, s.error])).toEqual([[0, null], [0, null], [0, null]]);
   });
+});
+
+it('retrait simulé : dépendances comprises, paquet vital refusé, paquet redevenu utile signalé', async () => {
+  const plan = (stdout: string, code = 0) => dropPlan(deps((_b, a) => (a[0] === '-Rsu' ? { stdout, code, stderr: code ? 'error: target not found: x' : '' } : null)), ['webkit2gtk', 'argagg']);
+  expect(await plan('webkit2gtk 134081333\nlibsoup 2790627\n')).toEqual({ targets: ['webkit2gtk'], packages: [{ name: 'webkit2gtk', sizeKB: 130939 }, { name: 'libsoup', sizeKB: 2725 }] });
+  expect(await plan('webkit2gtk 1\nsystemd 2\n')).toContain('systemd');
+  expect(await plan(' there is nothing to do\n')).toContain('s’en sert de nouveau');
+  expect(await plan('', 1)).toContain('target not found');
 });
 
 describe('findSnapshotTool', () => {
