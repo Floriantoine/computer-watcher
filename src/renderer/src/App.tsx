@@ -19,6 +19,9 @@ import { MainView } from './components/MainView';
 import { MetricsView } from './components/MetricsView';
 import { TmpPage } from './components/TmpPage';
 import { DiskPage } from './components/DiskPage';
+import { PackagesPage } from './components/PackagesPage';
+import { badgeCount } from './packages';
+import { usePackagesView } from './usePackagesView';
 import type { SwapRow } from '../../core/swap';
 import { freshSleepingKeys, sessionServiceIn, sleepingInstances, sleepLabel, stillAsleep, stopOneCheck } from './swapPanel';
 import { SystemBar, type SystemSparks } from './components/SystemBar';
@@ -38,7 +41,7 @@ import { useAntigel } from './useAntigel';
 import { fridgeEntry, newFridgeNotice } from './fridge';
 import { findGroup, sortForTile, tileForSort, visibleGroups, ipcErrorMessage, killResultMessages, killRequestForGroup, killRequestForProc, projectDirOf, toggleProjectDir, trackKills, type KillRequest, type ViewFilter } from './viewModel';
 
-export type Route = { view: 'main' } | { view: 'detail'; groupId: string } | { view: 'settings'; section?: SettingsSection } | { view: 'metrics'; at?: number } | { view: 'tmp' } | { view: 'disk' };
+export type Route = { view: 'main' } | { view: 'detail'; groupId: string } | { view: 'settings'; section?: SettingsSection } | { view: 'metrics'; at?: number } | { view: 'tmp' } | { view: 'disk' } | { view: 'packages' };
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -230,6 +233,7 @@ export function App() {
   );
   // Mise à jour disponible : pop-up en tête de pile, après celui d'earlyoom.
   const [updateView, setUpdateView] = useUpdateView();
+  const packagesView = usePackagesView();
   const onUpdateAction = useUpdateActions(setUpdateView, (m, kind) => pushToast(m, kind));
   const leads = useMemo(
     () => [eoLead, wrapLead, updateView?.popup && <UpdatePopup key="update" view={updateView} onAction={onUpdateAction} />],
@@ -523,7 +527,7 @@ export function App() {
   return (
     <MotionConfig reducedMotion={reducedEffects ? 'always' : 'user'}>
       <div data-testid="snapshot-ready">
-        <TopNav route={route} onNavigate={setRoute} unseen={alertPopups.badge} />
+        <TopNav route={route} onNavigate={setRoute} unseen={alertPopups.badge} updates={badgeCount(packagesView?.check ?? null)} />
         <SystemBar
           system={snapshot.system}
           sparks={sparks}
@@ -623,6 +627,7 @@ export function App() {
             )}
             {route.view === 'tmp' && <TmpPage onToast={pushToast} />}
             {route.view === 'disk' && <DiskPage onToast={pushToast} onOpenSettings={() => openSettings('disk')} />}
+            {route.view === 'packages' && <PackagesPage view={packagesView} onToast={pushToast} />}
             {route.view === 'settings' && (
               <SettingsView
                 request={route}

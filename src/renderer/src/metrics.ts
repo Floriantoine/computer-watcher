@@ -84,7 +84,7 @@ export function breakdownAt(inv: { ts: number[]; layers: { key: string; values: 
 const COLORS: Record<string, string> = {
   earlyoom_kill: '#ff5c8a', pressure: '#ffb547', gap: '#8b91a0', app_kill: '#a07cff', leak: '#ff8a3d', tmpfs: REST_TONES.shmem, forecast: '#ffb547',
   rule_action: '#ff5c8a', rule_dry_run: '#8b91a0', earlyoom_setup: '#5ee0b8', tmp_clean: '#a07cff', disk_low: '#ffb547', disk_clean: '#a07cff',
-  antigel_oom: '#ff8a3d',
+  antigel_oom: '#ff8a3d', packages_run: '#5ee0b8',
 };
 
 function label(e: HistoryEvent): string {
@@ -112,6 +112,11 @@ function label(e: HistoryEvent): string {
     case 'disk_clean': {
       const n = Array.isArray(d.done) ? d.done.length : 0;
       return `Ménage du disque : ${n} élément${n > 1 ? 's' : ''}, ${formatKB(Math.round(Number(d.freedKB) || 0))} libérés`;
+    }
+    case 'packages_run': {
+      const n = Number(d.updated) || 0;
+      const bad = Array.isArray(d.failed) ? d.failed.length : 0;
+      return `Mise à jour du système : ${n} élément${n > 1 ? 's' : ''}${bad ? `, ${bad} en échec` : ''}${d.outcome === 'cancelled' ? ' (annulée)' : ''}`;
     }
     case 'leak': return `Fuite probable : ${e.groupLabel ?? '?'} +${formatKB(Number(d.growthKB))}`;
     case 'tmpfs': return `Fichiers en mémoire : ${formatKB(Number(d.shmemKB))}`;
@@ -144,8 +149,8 @@ export function eventMarkers(events: HistoryEvent[]) {
 }
 
 export function alertsFrom(events: HistoryEvent[]): HistoryEvent[] {
-  // actions de l'app (kill, installation d'earlyoom, nettoyage de /tmp) : marqueurs dans les graphes, pas des alertes
-  return events.filter((e) => e.type !== 'app_kill' && e.type !== 'earlyoom_setup' && e.type !== 'tmp_clean' && e.type !== 'disk_clean').sort((a, b) => b.ts - a.ts);
+  // actions de l'app (kill, installation d'earlyoom, nettoyage de /tmp, ménage, mises à jour) : marqueurs dans les graphes, pas des alertes
+  return events.filter((e) => e.type !== 'app_kill' && e.type !== 'earlyoom_setup' && e.type !== 'tmp_clean' && e.type !== 'disk_clean' && e.type !== 'packages_run').sort((a, b) => b.ts - a.ts);
 }
 
 const p2 = (n: number) => String(n).padStart(2, '0');
