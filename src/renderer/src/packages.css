@@ -42,6 +42,8 @@
 .pk-fold:disabled { opacity: 1; cursor: default; }
 .pk-fold:disabled > svg { visibility: hidden; }
 .pk-ok { display: inline-flex; align-items: center; gap: 5px; color: var(--success); font-size: 12px; }
+.pk-all { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--label); cursor: pointer; }
+.pk-all input { margin: 0; accent-color: var(--accent); }
 .pk-rows { list-style: none; margin: 8px 0 0; padding: 0; max-height: 420px; overflow-y: auto; }
 .pk-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) 72px 30px; gap: 10px; align-items: center; padding: 4px 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.045); }
 .pk-row:last-child { border-bottom: none; }

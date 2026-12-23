@@ -117,6 +117,17 @@ async function everything() {
     // une simulation n'écrit jamais dans le vrai historique
     assert.match(readFileSync(join(t.data, 'computer-watcher', 'packages-demo', 'runs.jsonl'), 'utf8'), /"outcome":"partial"/);
     for (const p of ['app-events.jsonl', 'packages']) assert.ok(!existsSync(join(t.data, 'computer-watcher', p)), p);
+    // plus rien de coché : pas de bouton mort, tout se recoche d'un coup, par section ou depuis l'en-tête
+    const aur = '[data-testid="packages-section"][data-source="aur"]';
+    await w.click(`${aur} [data-testid="packages-tick-all"]`);
+    assert.equal(await w.locator(`${aur} .pk-row input:checked`).count(), 2, 'tout cocher');
+    await w.click(`${aur} [data-testid="packages-tick-all"]`);
+    assert.match(await w.innerText('[data-testid="packages-hero"]'), /Rien de coché/);
+    assert.equal(await w.$('[data-testid="packages-run-all"]'), null);
+    await t.shot('5b-rien-de-coche');
+    await w.click('[data-testid="packages-pick-all"]');
+    await w.waitForSelector('[data-testid="packages-run-all"]:not([disabled])');
+    assert.equal(await w.locator(`${aur} .pk-row input:checked`).count(), 2);
     await w.click('[data-testid="packages-tab-history"]');
     await w.waitForSelector('[data-testid="packages-history-entry"]');
     assert.match(await w.textContent('.pk-entry.kind-app'), /depuis cette page/);

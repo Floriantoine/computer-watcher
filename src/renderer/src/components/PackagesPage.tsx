@@ -3,7 +3,7 @@ import { ArrowUpCircle, Camera, CheckCircle2, ChevronDown, ChevronRight, Package
 import type { ProgressView } from '../../../core/packages/progress';
 import { PKG_SOURCES, type ConsoleLine, type PackagesCheck, type PackagesRequest, type PackagesView, type PkgSource, type PkgUpdate, type RunSummary } from '../../../core/packages/types';
 import { formatAge, formatKB } from '../format';
-import { STALE_MS, SOURCE_HINTS, SOURCE_LABELS, defaultOff, defaultSolutions, formatElapsed, matches, requestFor, requestForOne, selection, snapshotText, solutionText, summaryTitle, undecided, versionText, type Solutions } from '../packages';
+import { STALE_MS, SOURCE_HINTS, SOURCE_LABELS, defaultOff, defaultSolutions, formatElapsed, heroText, matches, requestFor, requestForOne, selection, snapshotText, solutionText, summaryTitle, undecided, versionText, type Solutions } from '../packages';
 import { ipcErrorMessage } from '../viewModel';
 import { PackagesHistory } from './PackagesHistory';
 import { PackagesShow } from './PackagesShow';
@@ -79,11 +79,12 @@ interface SectionProps {
   busy: boolean;
   blocked: boolean;
   onToggle: (id: string) => void;
+  onToggleAll: (ids: string[], on: boolean) => void;
   onRun: (r: PackagesRequest) => void;
   solutions: Solutions;
   snapshot: boolean;
 }
-function Section({ check, source, off, query, busy, blocked, onToggle, onRun, solutions, snapshot }: SectionProps) {
+export function Section({ check, source, off, query, busy, blocked, onToggle, onToggleAll, onRun, solutions, snapshot }: SectionProps) {
   const st = check.sources[source];
   const [open, setOpen] = useState(source !== 'pacman');
   const [all, setAll] = useState(false);
@@ -92,6 +93,7 @@ function Section({ check, source, off, query, busy, blocked, onToggle, onRun, so
   const kb = st.updates.reduce((n, u) => n + (source !== 'pacman' && off.has(u.id) ? 0 : u.sizeKB ?? 0), 0);
   const shown = open || query !== '';
   const Chevron = shown ? ChevronDown : ChevronRight;
+  const ticked = rows.filter((u) => !off.has(u.id)).length;
   const row = (u: PkgUpdate) => (
     <li key={u.id} className="pk-row" data-testid="packages-row" data-id={u.id}>
       {source === 'pacman' ? <span /> : <input type="checkbox" aria-label={u.label} checked={!off.has(u.id)} disabled={busy} onChange={() => onToggle(u.id)} />}
@@ -116,6 +118,15 @@ function Section({ check, source, off, query, busy, blocked, onToggle, onRun, so
         </button>
         <span className="sub">{st.updates.length ? `${st.updates.length} mise${st.updates.length > 1 ? 's' : ''} à jour${kb ? ` · ${formatKB(kb)}` : ''}` : SOURCE_HINTS[source]}</span>
         <span className="spacer" />
+        {source !== 'pacman' && rows.length > 1 && (
+          <label className="pk-all">
+            <input
+              type="checkbox" data-testid="packages-tick-all" checked={ticked === rows.length} disabled={busy}
+              ref={(el) => { if (el) el.indeterminate = ticked > 0 && ticked < rows.length; }}
+              onChange={() => onToggleAll(rows.map((u) => u.id), ticked < rows.length)}
+            /> Tout cocher
+          </label>
+        )}
         {st.updates.length > 0 ? (
           <button data-testid="packages-run-section" disabled={busy || !on || (source === 'pacman' && blocked)} onClick={() => onRun(requestFor(check, source, off, solutions, snapshot))}>
             Mettre à jour {source === 'pacman' ? 'le système' : `${on} élément${on > 1 ? 's' : ''}`}
@@ -187,9 +198,16 @@ export function PackagesPage({ view, onToast }: Props) {
     return n;
   });
 
+  const toggleAll = (ids: string[], on: boolean) => setOff((s) => {
+    const n = new Set(s);
+    for (const id of ids) if (on) n.delete(id); else n.add(id);
+    return n;
+  });
+
   const running = phase === 'running';
   const sel = check ? selection(check, off) : { count: 0, sizeKB: 0 };
   const total = check ? PKG_SOURCES.reduce((n, s) => n + check.sources[s].updates.length, 0) : 0;
+  const hero = check && heroText(check, sel.count);
   const waiting = check ? undecided(check, solutions) : [];
   const blocked = waiting.length > 0 || !!check?.preflight?.problem;
   const snap = check && snapshotText(check);
@@ -223,11 +241,11 @@ export function PackagesPage({ view, onToast }: Props) {
           <>
             <section className="chart-panel pk-hero" data-testid="packages-hero">
               <div>
-                <span className="pk-hero-n">{total ? sel.count : <CheckCircle2 size={34} strokeWidth={1.8} />}</span>
+                <span className="pk-hero-n">{hero!.done ? <CheckCircle2 size={34} strokeWidth={1.8} /> : sel.count}</span>
                 <span>
-                  <b>{total ? `mise${sel.count > 1 ? 's' : ''} à jour prête${sel.count > 1 ? 's' : ''}` : 'Tout est à jour'}</b>
+                  <b>{hero!.title}</b>
                   <small>
-                    {!total ? 'Dépôts, AUR et Flatpak' : waiting.length ? `À décider d’abord : ${waiting.map((b) => b.pkg).join(', ')}` : `${sel.sizeKB ? `${formatKB(sel.sizeKB)} à télécharger · ` : ''}un seul mot de passe, au début`}
+                    {hero!.hint ? hero!.hint : waiting.length ? `À décider d’abord : ${waiting.map((b) => b.pkg).join(', ')}` : `${sel.sizeKB ? `${formatKB(sel.sizeKB)} à télécharger · ` : ''}un seul mot de passe, au début`}
                   </small>
                   {check.sources.pacman.updates.length > 0 && (snap!.choice ? (
                     <label className="pk-snap"><input type="checkbox" data-testid="packages-snapshot" checked={snapshot} disabled={busy} onChange={(e) => setSnapshot(e.target.checked)} /> {snap!.text}</label>
@@ -236,8 +254,11 @@ export function PackagesPage({ view, onToast }: Props) {
                   ))}
                 </span>
               </div>
-              {total > 0 && (
-                <button className="primary pk-go" data-testid="packages-run-all" disabled={busy || !sel.count || blocked} onClick={() => run(requestFor(check, 'all', off, solutions, snapshot))}>
+              {total > 0 && !sel.count && (
+                <button data-testid="packages-pick-all" disabled={busy} onClick={() => setOff(new Set())}>Tout cocher quand même</button>
+              )}
+              {sel.count > 0 && (
+                <button className="primary pk-go" data-testid="packages-run-all" disabled={busy || blocked} onClick={() => run(requestFor(check, 'all', off, solutions, snapshot))}>
                   <ArrowUpCircle size={18} strokeWidth={2} /> {phase === 'auth' ? 'En attente du mot de passe…' : 'Tout mettre à jour'}
                 </button>
               )}
@@ -245,7 +266,7 @@ export function PackagesPage({ view, onToast }: Props) {
             <Blockers check={check} solutions={solutions} onPick={(pkg, kind) => setSolutions((s) => ({ ...s, [pkg]: kind }))} />
             {total > 12 && <input className="pk-search" type="search" placeholder="Chercher un paquet" aria-label="Chercher un paquet" value={query} onChange={(e) => setQuery(e.target.value)} />}
             {PKG_SOURCES.map((s) => (
-              <Section key={s} check={check} source={s} off={off} query={query} busy={busy} blocked={blocked} onToggle={toggle} onRun={run} solutions={solutions} snapshot={snapshot} />
+              <Section key={s} check={check} source={s} off={off} query={query} busy={busy} blocked={blocked} onToggle={toggle} onToggleAll={toggleAll} onRun={run} solutions={solutions} snapshot={snapshot} />
             ))}
           </>
         )}

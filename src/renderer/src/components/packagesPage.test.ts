@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { HistoryEntry } from '../../../core/packages/history';
 import type { RunSummary } from '../../../core/packages/types';
 import { fakeCheck } from '../../../main/packagesFake';
-import { badgeCount, defaultOff, defaultSolutions, entryCounts, entryTitle, formatDays, formatElapsed, laneStep, measureText, monthLabel, quietText, requestFor, requestForOne, selection, snapshotText, summaryTitle, undecided, versionText } from '../packages';
+import { badgeCount, defaultOff, defaultSolutions, entryCounts, entryTitle, formatDays, formatElapsed, heroText, laneStep, measureText, monthLabel, quietText, requestFor, requestForOne, selection, snapshotText, summaryTitle, undecided, versionText } from '../packages';
 import { MonthBars } from './PackagesHistory';
 import { PackagesPage, PackagesSummary } from './PackagesPage';
 import { PackagesSteps } from './PackagesShow';
@@ -36,6 +36,19 @@ describe('page', () => {
   it('accueil : bouton unique, blocage, trois sections', () => {
     const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check, last: null } }));
     for (const t of ['Tout mettre à jour', 'un seul mot de passe', 'lib32-audit', 'Instantané'.toLowerCase(), 'data-source="pacman"', 'data-source="aur"', 'data-source="flatpak"']) expect(html).toContain(t);
+  });
+  it('seulement des paquets inutilisés : « à jour », et un bouton pour tout cocher plutôt qu’un bouton mort', () => {
+    const only = (keep: (u: { orphan?: boolean }) => boolean) => ({
+      ...check, preflight: null, sources: Object.fromEntries(Object.entries(check.sources).map(([k, s]) => [k, { ...s, updates: s.updates.filter(keep) }])) as typeof check.sources,
+    });
+    const unused = only((u) => !!u.orphan);
+    expect(heroText(unused, 0)).toMatchObject({ title: 'Tout ce qui te sert est à jour', done: true });
+    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check: unused, last: null } }));
+    expect(html).toContain('data-testid="packages-pick-all"');
+    expect(html).not.toContain('data-testid="packages-run-all"');
+    expect(heroText(unused, 1)).toEqual({ title: 'mise à jour prête', hint: null, done: false });
+    expect(heroText(check, 0)).toMatchObject({ title: 'Rien de coché', done: false });
+    expect(heroText(only(() => false), 0).title).toBe('Tout est à jour');
   });
   it('instantané : choix, automatique ou impossible', () => {
     expect([check, { ...check, snapshot: { tool: 'snapper' as const, auto: true } }, { ...check, snapshot: null }].map((c) => snapshotText(c).choice)).toEqual([true, false, false]);

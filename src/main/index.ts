@@ -67,7 +67,7 @@ import { isTmpCacheIds, tmpCachesEvent, type TmpCaches } from '../core/tmpCaches
 import { emptyTmpCaches, measureTmpCaches, type CachesFs } from '../core/tmpCachesClean';
 import { createScanCache, scanHome } from './diskScan';
 import { diskRootRunner, runDiskRoot } from './diskRoot';
-import { realProcByName, staticRefusal, type CleanDeps } from './diskClean';
+import { defaultTrashLocked, realProcByName, staticRefusal, type CleanDeps } from './diskClean';
 import { buildUnits, cleanDisk, diskCleanAllEvent, EMPTY_EXTRAS, type ExtrasState } from './diskCleanAll';
 import { createExtrasCache } from './diskExtrasCache';
 import { findProjectDirs, realProjectRoots, scanNodeModules, scanWorktrees } from './diskProjects';
@@ -933,7 +933,7 @@ const confirmDiskClean = async (s: { message: string; detail: string }): Promise
 // pkexec d'un script figé ; PROC_WATCH_DISK_ROOT_FAKE=1 (hors paquet seulement) : rien n'est lancé (bout en bout)
 const diskRoot = diskRootRunner(process.env, app.isPackaged);
 if (diskRoot.fake) console.error(`${APP_DISPLAY_NAME} : actions administrateur du disque simulées (PROC_WATCH_DISK_ROOT_FAKE)`);
-const diskRunRoot: CleanDeps['runRoot'] = (action) => runDiskRoot(action, diskRoot.run);
+const diskRunRoot: CleanDeps['runRoot'] = (req) => runDiskRoot(req, diskRoot.run);
 // Page Disque, lot 2 : projets (node_modules inactifs, worktrees fusionnés), dossiers inconnus de ~/.cache, Docker.
 // Dernière analyse gardée 10 min ; le ménage ne touche que ce qu'elle a trouvé (revérifié).
 const diskGit = createGitRun();
@@ -1024,7 +1024,7 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
     // ménage tenté (confirmé) : cartes et caches invalidés même si un élément a échoué en cours de suppression
     let attempted = false;
     const fam: CleanDeps = {
-      roots: diskRoots(), confirm: confirmDiskClean, sizes, mountinfo: diskMountinfo, runRoot: diskRunRoot, pathSizes: defaultDu,
+      roots: diskRoots(), confirm: confirmDiskClean, sizes, mountinfo: diskMountinfo, runRoot: diskRunRoot, trashLocked: defaultTrashLocked, pathSizes: defaultDu,
       // étape en cours (« Mesure des tailles… » sur le bouton)
       onPhase: (phase) => {
         if (phase === 'cleaning') attempted = true;
@@ -1287,7 +1287,10 @@ ipcMain.handle('onboarding:finish', () => {
 });
 ipcMain.handle('onboarding:install', async () => {
   if (!appImage) throw new Error('Pas une AppImage : rien à installer (paquet .deb ou version de développement)');
-  return installAppImage({ source: appImage, roots, iconPng: appIcon });
+  const r = await installAppImage({ source: appImage, roots, iconPng: appIcon });
+  // le service vise la copie dès maintenant : l'original téléchargé peut être supprimé avant le prochain démarrage
+  await syncRecorder(false);
+  return r;
 });
 /**
  * Relance depuis la copie installée, puis quitte. La copie est d'abord revérifiée (fichier ordinaire, exécutable, même

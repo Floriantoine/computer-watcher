@@ -34,6 +34,15 @@ export function selection(c: PackagesCheck, off: ReadonlySet<string>): { count: 
   return { count: all.length, sizeKB: all.reduce((n, u) => n + (u.sizeKB ?? 0), 0) };
 }
 /** Badge de l'onglet : ce que « Tout mettre à jour » prendrait par défaut. */
+/** En-tête de la page : ce qui reste n'est pas « 0 mise à jour prête » quand seuls des paquets inutilisés attendent. */
+export function heroText(c: PackagesCheck, count: number): { title: string; hint: string | null; done: boolean } {
+  const all = PKG_SOURCES.flatMap((s) => c.sources[s].updates);
+  if (!all.length) return { title: 'Tout est à jour', hint: 'Dépôts, AUR et Flatpak', done: true };
+  if (count) return { title: `mise${count > 1 ? 's' : ''} à jour prête${count > 1 ? 's' : ''}`, hint: null, done: false };
+  if (!all.every((u) => u.orphan)) return { title: 'Rien de coché', hint: `${all.length} mise${all.length > 1 ? 's' : ''} à jour disponible${all.length > 1 ? 's' : ''}`, done: false };
+  const n = all.length;
+  return { title: 'Tout ce qui te sert est à jour', hint: `${n} paquet${n > 1 ? 's' : ''} inutilisé${n > 1 ? 's' : ''} laissé${n > 1 ? 's' : ''} de côté : plus rien ne s’en sert`, done: true };
+}
 export const badgeCount = (c: PackagesCheck | null) => (c ? PKG_SOURCES.reduce((n, s) => n + c.sources[s].updates.filter(checkedByDefault).length, 0) : 0);
 
 /** Blocages sans solution choisie : « Tout mettre à jour » attend une décision. */
