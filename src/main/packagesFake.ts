@@ -1,0 +1,180 @@
+// Mise à jour simulée (PROC_WATCH_PACKAGES_FAKE=1, hors paquet seulement) : bout en bout et captures d'écran. Aucun processus,
+// aucune authentification. Le scénario passe par les vrais chemins : blocage résolu, téléchargement coupé puis repris, tests d'un
+// paquet AUR en échec puis recompilé sans eux, clé inconnue (question posée à la fin).
+import type { PackagesCheck, PkgUpdate } from '../core/packages/types';
+import type { PackagesDeps } from './packages';
+import type { RootSession } from './packagesSession';
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const OFFICIAL = ['audit', 'bash', 'cmake', 'curl', 'dbus', 'ffmpeg', 'firefox', 'git', 'glib2', 'gtk4', 'libdrm', 'linux-cachyos', 'mesa', 'nodejs', 'openssl', 'pipewire', 'plasma-desktop', 'python', 'qt6-base', 'systemd', 'vim', 'wayland', 'xz', 'zstd'];
+const AUR = ['argagg', 'visual-studio-code-bin', 'tidal-hifi'];
+
+const upd = (name: string, i: number, x: Partial<PkgUpdate> = {}): PkgUpdate => ({
+  id: name, name, label: name, from: `${1 + (i % 7)}.${i % 5}.0-1`, to: `${1 + (i % 7)}.${(i % 5) + 1}.0-1`, sizeKB: 900 + ((i * 7919) % 48_000), repo: i % 3 ? 'extra' : 'core', ...x,
+});
+const flat = (id: string, label: string, sizeKB: number, x: Partial<PkgUpdate> = {}): PkgUpdate => {
+  const ref = `${x.runtime ? 'runtime' : 'app'}/${id}/x86_64/stable`;
+  return { id: `system:${ref}`, name: id, label, from: '1.0', to: '1.1', sizeKB, repo: 'stable', installation: 'system', ref, ...x };
+};
+
+export function fakeCheck(now: number): PackagesCheck {
+  const official = OFFICIAL.map((n, i) => upd(n, i));
+  return {
+    at: now, helper: 'yay', snapshot: { tool: 'timeshift', auto: false },
+    sources: {
+      pacman: { source: 'pacman', unavailable: null, error: null, updates: official },
+      aur: {
+        source: 'aur', unavailable: null, error: null,
+        updates: [...AUR.map((n, i) => upd(n, i + 3, { sizeKB: null, repo: 'aur' })), upd('gcc14-libs', 9, { sizeKB: null, repo: 'aur', orphan: true, heavy: true })],
+      },
+      flatpak: {
+        source: 'flatpak', unavailable: null, error: null,
+        updates: [flat('org.darktable.Darktable', 'darktable', 81_348), flat('com.unity.UnityHub', 'Unity Hub', 173_000), flat('org.gnome.Platform', 'GNOME Application Platform', 310_000, { runtime: true })],
+      },
+    },
+    preflight: {
+      ok: true, packages: official.length, downloadKB: official.reduce((s, u) => s + (u.sizeKB ?? 0), 0), problem: null,
+      blockers: [{
+        pkg: 'lib32-audit', needs: ['audit=4.2.1'], causes: ['audit (4.2.2-1)'],
+        solutions: [{ kind: 'remove', packages: ['lib32-libcap', 'lib32-pam', 'lib32-audit'], targets: ['lib32-audit', 'lib32-pam', 'lib32-libcap'], harmless: true }],
+      }],
+    },
+  };
+}
+
+/** Remplace tout ce qui toucherait au système ; `speed` : 1 = une quinzaine de secondes. */
+export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
+  const wait = (ms: number) => sleep(ms / speed);
+  const versions = new Map<string, string>();
+  const base = fakeCheck(0);
+  for (const s of Object.values(base.sources)) for (const u of s.updates) versions.set(u.name, u.from ?? '1');
+  const all = new Map(Object.values(base.sources).flatMap((s) => s.updates.map((u) => [u.name, u] as const)));
+  const done = (n: string) => versions.set(n, all.get(n)?.to ?? '2');
+  const left = (c: PackagesCheck): PackagesCheck => {
+    for (const s of Object.values(c.sources)) s.updates = s.updates.filter((u) => versions.get(u.name) !== u.to);
+    if (!c.sources.pacman.updates.length) c.preflight = null;
+    return c;
+  };
+  let networkCut = true;
+  let cancelled = false;
+
+  const session = (): RootSession => ({
+    alive: () => true,
+    end: () => {},
+    cancel: () => void (cancelled = true),
+    async run(verb, args, on = {}) {
+      cancelled = false;
+      if (verb === 'upgrade' || verb === 'install') {
+        const names = verb === 'upgrade' ? base.sources.pacman.updates.map((u) => u.name) : args.slice(3);
+        const total = names.reduce((s, n) => s + (all.get(n)?.sizeKB ?? 0) * 1024, 0);
+        on.phase?.('download');
+        on.line?.(':: Synchronizing package databases...');
+        await wait(500);
+        for (const l of ['resolving dependencies...', 'looking for conflicting packages...', `Packages (${names.length}) ${names.join(' ')}`, `Total Download Size:  ${(total / 1024 ** 2).toFixed(2)} MiB`, ':: Retrieving packages...']) on.line?.(l);
+        for (let i = networkCut ? 0 : 10; i <= 30; i++) {
+          if (cancelled) return 75;
+          on.bytes?.((total * i) / 30);
+          if (networkCut && i === 12) {
+            networkCut = false;
+            on.line?.('error: failed retrieving file \'mesa-1.2.0-1-x86_64.pkg.tar.zst\' from miroir.exemple : Operation too slow');
+            on.line?.('error: failed to commit transaction (download library error)');
+            return 70;
+          }
+          await wait(110 + 40 * Math.sin(i));
+        }
+        on.phase?.('install');
+        for (const l of ['checking keyring...', 'checking package integrity...', 'loading package files...', 'checking for file conflicts...', ':: Processing package changes...']) {
+          on.line?.(l);
+          await wait(120);
+        }
+        for (const n of names) {
+          on.line?.(`upgrading ${n}...`);
+          done(n);
+          await wait(110);
+        }
+        on.line?.(':: Running post-transaction hooks...');
+        for (let i = 1; i <= 6; i++) {
+          on.line?.(`(${i}/6) Hook ${i}...`);
+          await wait(90);
+        }
+        if (verb === 'upgrade' && args[1] !== '-') on.phase?.('remove');
+        return 0;
+      }
+      if (verb === 'flatpak') {
+        const u = base.sources.flatpak.updates.find((x) => x.ref === args[0])!;
+        for (let i = 0; i <= 20; i++) {
+          if (cancelled) return 75;
+          on.line?.(`Updating… ${'█'.repeat(i)} ${i * 5}%  ${(18 + 6 * Math.sin(i)).toFixed(1)} MB/s`);
+          await wait(70);
+        }
+        done(u.name);
+        return 0;
+      }
+      await wait(400);
+      if (verb === 'snapshot') {
+        await wait(900);
+        on.line?.("Tagged snapshot '2026-12-23_10-00-00': ondemand");
+      }
+      return 0;
+    },
+  });
+  let failedCheck = false;
+  return {
+    ...real,
+    async check() {
+      await wait(900);
+      return left(fakeCheck(Date.now()));
+    },
+    simulate: async () => fakeCheck(0).preflight!,
+    installed: async () => new Map(versions),
+    openSession: async () => {
+      await wait(700);
+      return { ok: true, session: session() };
+    },
+    elevator: () => ({ path: '/nonexistent/sudo', busy: () => false, close: () => {} }),
+    helper: () => ({ name: 'yay', path: '/usr/bin/yay' }),
+    mirrorTool: () => null,
+    kernelGone: () => versions.get('linux-cachyos') === all.get('linux-cachyos')!.to,
+    sleep: (ms) => wait(ms / 4),
+    async runUser(bin, { args, onLine, signal }) {
+      if (bin.endsWith('gpg')) return 0;
+      const names = args.slice(args.indexOf('--') + 1);
+      const nocheck = args.includes('--nocheck');
+      const ready: string[] = [];
+      for (const n of names) {
+        const say = async (l: string, ms = 90) => {
+          if (signal.aborted) return;
+          onLine(l);
+          await wait(ms);
+        };
+        await say(`==> Making package: ${n} ${all.get(n)?.to} (démonstration)`);
+        await say('==> Retrieving sources...');
+        for (let i = 1; i <= 8; i++) await say(` ${i * 12} 90.54M  ${i * 12} ${(i * 11).toFixed(2)}M   0      0 58.29M      0   00:01   00:01         75.45M`, 80);
+        if (n === 'tidal-hifi') {
+          await say('==> Verifying source file signatures with gpg...');
+          await say('    tidal.tar.gz ... FAILED (unknown public key 0123456789ABCDEF)');
+          await say('==> ERROR: One or more PGP signatures could not be verified!');
+          if (!names.includes('argagg') && names.length === 1 && failedCheck) ready.push(n);
+          continue;
+        }
+        await say('==> Starting build()...');
+        for (let i = 1; i <= 10; i++) await say(`[${String(i * 10).padStart(3)}%] Building CXX object src/${n}-${i}.o`, 70);
+        if (n === 'argagg' && !nocheck) {
+          failedCheck = true;
+          await say('==> Starting check()...');
+          await say('==> ERROR: A failure occurred in check().');
+          continue;
+        }
+        await say(`==> Finished making: ${n} ${all.get(n)?.to}`);
+        ready.push(n);
+      }
+      if (signal.aborted) return null;
+      for (const n of ready) {
+        onLine(`upgrading ${n}...`);
+        done(n);
+        await wait(150);
+      }
+      return ready.length === names.length ? 0 : 1;
+    },
+  };
+}

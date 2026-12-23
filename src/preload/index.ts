@@ -8,6 +8,9 @@ import type { FamiliesFile, FamilyId } from '../core/disk/families';
 import type { DiskCleanAllResult, DiskCleanRequest, ExtrasView } from '../core/disk/extras';
 import type { EarlyoomReminderKind, EarlyoomSetupMode } from '../core/earlyoomSetup';
 import type { AboutInfo, AutostartInfo, InstallOutcome, OnboardingInfo, UninstallItem, UninstallOptions, UninstallResult } from '../core/onboarding';
+import type { ApplyOutcome, ConsoleLine, PackagesCheck, PackagesRequest, PackagesView } from '../core/packages/types';
+import type { HistoryView } from '../core/packages/history';
+import type { ProgressView } from '../core/packages/progress';
 import type { MigrationReport } from '../core/nameMigration';
 import type { RuleStats } from '../core/rules/types';
 import type { SwapView } from '../core/swap';
@@ -189,6 +192,42 @@ const api = {
       ipcRenderer.on('disk:scan-progress', handler);
       return () => {
         ipcRenderer.removeListener('disk:scan-progress', handler);
+      };
+    },
+  },
+  /** Mises à jour du système (page Paquets) : dépôts, AUR, Flatpak. */
+  packages: {
+    get: (): Promise<{ view: PackagesView; progress: ProgressView | null }> => ipcRenderer.invoke('packages:get'),
+    /** Vérifie les mises à jour, sans aucun droit administrateur. */
+    check: (): Promise<PackagesCheck> => ipcRenderer.invoke('packages:check'),
+    /** Confirmation native, une seule authentification, puis la mise à jour ; rend la main dès qu'elle a démarré. */
+    run: (req: PackagesRequest): Promise<ApplyOutcome> => ipcRenderer.invoke('packages:run', req),
+    /** Réponse à un correctif qui demande un accord. */
+    answer: (yes: boolean): Promise<void> => ipcRenderer.invoke('packages:answer', yes),
+    /** Arrête ce qui peut l'être sans risque (jamais une installation commencée). */
+    cancel: (): Promise<void> => ipcRenderer.invoke('packages:cancel'),
+    /** Historique et statistiques, depuis le journal de pacman ; `query` : un paquet dans tout l'historique. */
+    history: (query = ''): Promise<HistoryView> => ipcRenderer.invoke('packages:history', query),
+    onView(cb: (v: PackagesView) => void): () => void {
+      const handler = (_e: IpcRendererEvent, v: PackagesView) => cb(v);
+      ipcRenderer.on('packages:view', handler);
+      return () => {
+        ipcRenderer.removeListener('packages:view', handler);
+      };
+    },
+    onProgress(cb: (p: ProgressView) => void): () => void {
+      const handler = (_e: IpcRendererEvent, p: ProgressView) => cb(p);
+      ipcRenderer.on('packages:progress', handler);
+      return () => {
+        ipcRenderer.removeListener('packages:progress', handler);
+      };
+    },
+    /** Sortie des outils, par paquets de lignes. */
+    onLines(cb: (l: ConsoleLine[]) => void): () => void {
+      const handler = (_e: IpcRendererEvent, l: ConsoleLine[]) => cb(l);
+      ipcRenderer.on('packages:lines', handler);
+      return () => {
+        ipcRenderer.removeListener('packages:lines', handler);
       };
     },
   },

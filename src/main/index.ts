@@ -75,6 +75,7 @@ import { createGitRun } from './gitRun';
 import { listCacheDirs } from './diskCacheDirs';
 import { dockerRunner, dockerStatus } from './diskDocker';
 import { defaultProjectRoots } from '../core/disk/projects';
+import { registerPackagesIpc } from './packagesIpc';
 import { isDiskCleanRequest, requestFromFamilies, type DiskCleanAllResult, type ExtrasView } from '../core/disk/extras';
 import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, type FamiliesFile, type FamilyId } from '../core/disk/families';
 import { partitionOf, watchedPartitions } from '../core/disk/partitions';
@@ -913,6 +914,12 @@ ipcMain.handle('disk:partitions', () => {
 });
 /** « Ouvrir dans le gestionnaire de fichiers » : dossier réel sous HOME seulement. */
 ipcMain.handle('disk:open', (_e, path: unknown) => openInFileManager(path, { home: homedir() }));
+const messageBox = async (opts: Electron.MessageBoxOptions): Promise<number> => {
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  return (parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts)).response;
+};
+// Page Paquets : mises à jour du système (dépôts, AUR, Flatpak), une seule authentification
+const packages = registerPackagesIpc({ ipcMain, data, env: process.env, packaged: app.isPackaged, window: () => mainWin, messageBox });
 /** Confirmation native du ménage : récapitulatif par famille, « Annuler » par défaut. */
 const confirmDiskClean = async (s: { message: string; detail: string }): Promise<boolean> => {
   const opts: Electron.MessageBoxOptions = {
@@ -1600,10 +1607,25 @@ function openFree(): void {
 // Icône dans la barre des tâches : seulement si le bureau a une zone de notification (StatusNotifierWatcher), sinon
 // fermer la fenêtre quitte comme avant.
 let quitting = false;
+let quitDuringUpdate = false;
 let trayCtl: TrayController | null = null;
 let traySyncing: Promise<void> = Promise.resolve();
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
   quitting = true;
+  if (!packages.busy() || quitDuringUpdate) return;
+  // une installation commencée irait à son terme sans l'app, mais l'AUR et Flatpak s'arrêteraient en route
+  e.preventDefault();
+  quitting = false;
+  void messageBox({
+    type: 'warning', title: 'Mises à jour', message: 'Une mise à jour du système est en cours.',
+    detail: 'Quitter arrête ce qui peut l’être sans risque. Une installation déjà commencée se termine d’elle-même en arrière-plan.',
+    buttons: ['Continuer la mise à jour', 'Quitter quand même'], defaultId: 0, cancelId: 0, noLink: true,
+  }).then((r) => {
+    if (r !== 1) return;
+    quitDuringUpdate = true;
+    packages.cancel();
+    app.quit();
+  });
 });
 
 async function doSyncTray(): Promise<void> {

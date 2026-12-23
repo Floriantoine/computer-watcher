@@ -1,0 +1,214 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Preflight, RunSummary } from '../core/packages/types';
+import { createPackages, helperArgs, splitByRecipe, type PackagesDeps } from './packages';
+import { parseElevated, startElevator } from './packagesElevate';
+import { fakeCheck, fakeDeps } from './packagesFake';
+import type { RootSession } from './packagesSession';
+
+/** Dépendances du mode simulé, sans attente, avec tout ce qui est observé. */
+function setup(x: Partial<PackagesDeps> = {}) {
+  const seen = { opened: 0, confirmed: 0, fixing: [] as string[], questions: [] as string[], summary: null as RunSummary | null };
+  let end!: (s: RunSummary) => void;
+  const done = new Promise<RunSummary>((r) => (end = r));
+  const none = () => {
+    throw new Error('non simulé');
+  };
+  const base: PackagesDeps = {
+    check: none, simulate: none, installed: none, openSession: none, elevator: none, helper: () => null, runUser: none, flatpak: '/usr/bin/flatpak', mirrorTool: () => null, kernelGone: () => false,
+    confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
+    onView: (v) => {
+      if (v.fixing) seen.fixing.push(v.fixing);
+      if (v.problem) {
+        seen.questions.push(v.problem.remedy!.id);
+        setTimeout(() => pk.answer(false), 0);
+      }
+    },
+    onProgress() {}, onLines() {}, onDone: end,
+  };
+  const fake = fakeDeps(base, 1000);
+  const open = fake.openSession;
+  const pk = createPackages({ ...fake, openSession: async (s) => (seen.opened++, open(s)), ...x });
+  return { pk, seen, done };
+}
+const everything = { pacman: 'all', aur: ['argagg', 'visual-studio-code-bin', 'tidal-hifi'], flatpak: fakeCheck(0).sources.flatpak.updates.map((u) => u.id), solutions: {}, snapshot: true };
+
+describe('tout mettre à jour', () => {
+  it('une confirmation, une authentification, erreurs corrigées d’office, question posée seulement pour la clé', async () => {
+    const { pk, seen, done } = setup();
+    await pk.refresh();
+    expect(await pk.run(everything)).toEqual({ started: true });
+    const s = await done;
+    expect([seen.confirmed, seen.opened]).toEqual([1, 1]);
+    expect(seen.questions).toEqual(['import-key']);
+    expect(s.fixes.map((f) => [f.source, f.label, f.auto, f.ok])).toEqual([['pacman', 'Réessayer', true, true], ['aur', 'Installer sans les tests', true, true]]);
+    expect(s.outcome).toBe('partial');
+    expect(Object.fromEntries(s.results.map((r) => [r.source, [r.ok.length, r.failed.map((f) => f.name)]]))).toEqual({ pacman: [24, []], aur: [2, ['tidal-hifi']], flatpak: [3, []] });
+    expect(s.removed).toEqual(['lib32-libcap', 'lib32-pam', 'lib32-audit']);
+    expect(s.reboot).toBe(true);
+    expect(s.snapshot).toBe('2026-12-23_10-00-00');
+  });
+
+  it('refus de la confirmation ou du mot de passe : rien n’est lancé', async () => {
+    const a = setup({ confirm: async () => false });
+    await a.pk.refresh();
+    expect(await a.pk.run(everything)).toEqual({ started: false, message: null });
+    expect(a.seen.opened).toBe(0);
+    const b = setup({ openSession: async () => ({ ok: false, cancelled: true, message: 'Annulé' }) });
+    await b.pk.refresh();
+    expect(await b.pk.run(everything)).toEqual({ started: false, message: 'Annulé' });
+    expect(b.pk.busy()).toBe(false);
+  });
+
+  it('refuse sans vérification, en double, ou une demande mal formée', async () => {
+    const { pk, done } = setup();
+    expect((await pk.run(everything)).started).toBe(false);
+    await pk.refresh();
+    const [a, b] = await Promise.all([pk.run(everything), pk.run(everything)]);
+    expect([a.started, b.started]).toEqual([true, false]);
+    await expect(pk.run({ pacman: 'all' })).rejects.toThrow('refusée');
+    await done;
+  });
+});
+
+/** Session dont chaque ordre rend le prochain code prévu, avec la sortie qui va avec. */
+const scripted = (script: Record<string, [number | null, string][]>) => {
+  const calls: string[] = [];
+  const session: RootSession = {
+    alive: () => true, cancel() {}, end() {},
+    run: async (verb, args, on) => {
+      calls.push(`${verb} ${args.join(' ')}`);
+      const [code, text] = script[verb]?.shift() ?? [0, ''];
+      for (const l of text.split('\n')) on?.line?.(l);
+      return code;
+    },
+  };
+  return { calls, openSession: async () => ({ ok: true as const, session }) };
+};
+const system = { pacman: 'all', aur: ['argagg'], flatpak: [], solutions: {}, snapshot: false };
+
+describe('corrections', () => {
+  it('trousseau périmé : clés mises à jour puis reprise', async () => {
+    const s = scripted({ upgrade: [[71, 'error: x: signature from "Y" is unknown trust'], [0, '']] });
+    const { pk, done } = setup({ openSession: s.openSession });
+    await pk.refresh();
+    await pk.run({ ...system, aur: [] });
+    expect((await done).fixes).toMatchObject([{ label: 'Mettre à jour le trousseau', ok: true }]);
+    expect(s.calls.map((c) => c.split(' ')[0])).toEqual(['upgrade', 'keyring', 'upgrade']);
+  });
+
+  it('blocage apparu depuis la vérification : nouvelle simulation, solution sans conséquence appliquée d’office', async () => {
+    const s = scripted({ upgrade: [[70, ":: installing z (2) breaks dependency 'z=1' required by vieux"], [0, '']] });
+    const pre: Preflight = {
+      ok: true, packages: 1, downloadKB: 1, problem: null,
+      blockers: [{ pkg: 'vieux', needs: ['z=1'], causes: ['z (2)'], solutions: [{ kind: 'remove', packages: ['vieux'], targets: ['vieux'], harmless: true }] }],
+    };
+    const { pk, seen, done } = setup({ openSession: s.openSession, simulate: async () => pre });
+    await pk.refresh();
+    await pk.run({ ...system, aur: [] });
+    expect((await done).removed).toEqual(['vieux']);
+    expect(s.calls[1]).toBe('upgrade z=1 vieux - 0 0');
+    expect(seen.questions).toEqual([]);
+  });
+
+  it('fichiers sans paquet : jamais écrasés sans accord ; l’AUR est sauté si le système n’a pas abouti', async () => {
+    const s = scripted({ upgrade: [[71, 'a: /usr/lib/x exists in filesystem']] });
+    const { pk, seen, done } = setup({ openSession: s.openSession });
+    await pk.refresh();
+    await pk.run(system);
+    const r = await done;
+    expect(seen.questions).toEqual(['overwrite']);
+    expect(s.calls).toHaveLength(1);
+    expect(r.outcome).toBe('failed');
+    expect(r.results.find((x) => x.source === 'aur')?.skipped).toContain('n’a pas abouti');
+  });
+
+  it('instantané impossible : question avant de continuer sans filet, puis rien si refus', async () => {
+    const s = scripted({ snapshot: [[71, 'E: Disque de sauvegarde introuvable']] });
+    const { pk, seen, done } = setup({ openSession: s.openSession });
+    await pk.refresh();
+    await pk.run({ ...system, aur: [], snapshot: true });
+    expect((await done).results[0]!.failed[0]!.reason).toContain('introuvable');
+    expect([seen.questions, s.calls]).toEqual([['no-snapshot'], ['snapshot timeshift']]);
+  });
+
+  it('verrou tenu ailleurs : attend, puis reprend', async () => {
+    const s = scripted({ upgrade: [[65, ''], [65, ''], [0, '']] });
+    const { pk, seen, done } = setup({ openSession: s.openSession });
+    await pk.refresh();
+    await pk.run({ ...system, aur: [] });
+    expect((await done).outcome).toBe('done');
+    expect(seen.fixing[0]).toContain('autre gestionnaire');
+  });
+
+  it('session perdue : échec clair, sans tourner en rond', async () => {
+    const s = scripted({ upgrade: [[null, '']] });
+    const { pk, done } = setup({ openSession: s.openSession });
+    await pk.refresh();
+    await pk.run({ ...system, aur: [] });
+    expect((await done).results[0]!.failed[0]!.reason).toContain('session administrateur');
+    expect(s.calls).toHaveLength(1);
+  });
+
+  it('annulation : le reste n’est pas lancé', async () => {
+    const s = scripted({});
+    const { pk, done } = setup({ openSession: async () => ({ ok: true, session: { ...(await s.openSession()).session, run: async () => (pk.cancel(), 75) } }) });
+    await pk.refresh();
+    await pk.run(everything);
+    const r = await done;
+    expect(r.outcome).toBe('cancelled');
+    expect(r.results.map((x) => x.skipped)).toEqual(['Annulé', 'Annulé', 'Annulé']);
+  });
+});
+
+describe('commandes de yay et paru', () => {
+  it('sans question, avec le relais à la place de sudo', () => {
+    const y = helperArgs('yay', '/d/sudo', ['a'], { nocheck: true, rebuild: false, replace: false }).join(' ');
+    expect(y).toContain('--noconfirm');
+    expect(y).toContain('--sudo /d/sudo');
+    expect(y).toContain('--mflags --nocheck');
+    expect(y.endsWith('-- a')).toBe(true);
+    expect(helperArgs('paru', '/d/sudo', ['a'], { nocheck: false, rebuild: true, replace: true }).join(' ')).toMatch(/--nosudoloop --skipreview .*--mflags --cleanbuild --rebuild --useask -- a$/);
+  });
+  it('découpe la sortie par recette', () => {
+    expect([...splitByRecipe([':: a', '==> Making package: x 1 (d)', '==> ERROR: e', ' -> Failed', 'fin'])].map(([k, l]) => [k, l.length])).toEqual([['', 3], ['x', 2]]);
+  });
+});
+
+describe('parseElevated', () => {
+  const p = (s: string, over?: string[]) => {
+    const r = parseElevated(s.split(' '), over);
+    return r && `${r.verb} ${r.args.join(' ')}`;
+  };
+  it('traduit les appels réels de yay et leur forme longue (paru)', () => {
+    expect(p('pacman --color never -U --needed --noconfirm --config /etc/pacman.conf -- /h/a-1-1-any.pkg.tar.zst')).toBe('aur-files 0 - /h/a-1-1-any.pkg.tar.zst');
+    expect(p('pacman --color never -D -q --asdeps --noconfirm --config /etc/pacman.conf -- mongosh-bin')).toBe('aur-mark asdeps mongosh-bin');
+    expect(p('pacman -S --asdeps --needed --noconfirm -- extra/cmake ninja')).toBe('aur-deps extra/cmake ninja');
+    expect(p('pacman -Rsu --noconfirm -- cmake')).toBe('aur-drop cmake');
+    expect(p('pacman --upgrade --ask=4 --noconfirm /h/a.pkg.tar.xz', ['/usr/x'])).toBe('aur-files 1 /usr/x /h/a.pkg.tar.xz');
+  });
+  it.each(['bash -c id', 'pacman -Syu', 'pacman -Sy a', 'pacman -U https://x/a.pkg.tar.zst', 'pacman -U /h/../a.pkg.tar.zst', 'pacman -S --root /tmp a', 'pacman -S --hookdir /tmp a', 'pacman -S --config /tmp/x a', 'pacman -Rdd glibc', 'pacman -S -U a', 'pacman -D a', 'pacman -v', '-v'])('refuse « %s »', (s) => expect(p(s)).toBeNull());
+});
+
+describe('relais de sudo', () => {
+  let dir = '';
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const call = (path: string, args: string[]) => new Promise<number | null>((r) => spawn(path, args, { stdio: 'ignore' }).on('exit', r));
+  it('n’accepte que l’outil attendu et rend le code de la session', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'elev-'));
+    const run = vi.fn(async () => 71);
+    const refused = vi.fn();
+    let helper: number | null = process.pid;
+    const e = startElevator({ baseDir: dir, helperPid: () => helper, overwrite: () => [], run, onRefused: refused });
+    expect(await call(e.path, ['pacman', '-S', '--asdeps', '--', 'un paquet'])).toBe(64);
+    expect(await call(e.path, ['pacman', '-S', '--asdeps', '--', 'cmake'])).toBe(71);
+    expect(run).toHaveBeenCalledWith({ verb: 'aur-deps', args: ['cmake'] });
+    helper = 1; // appelé par un autre processus que yay
+    expect(await call(e.path, ['pacman', '-S', '--', 'cmake'])).toBe(64);
+    expect([run.mock.calls.length, refused.mock.calls.length]).toEqual([1, 2]);
+    e.close();
+  });
+});
