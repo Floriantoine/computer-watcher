@@ -232,3 +232,22 @@ test('renommage : nom de l’unité, ancien nom, et chemin d’une unité nommé
   expect(LEGACY_UNIT_NAME).toBe('proc-watch-recorder.service');
   expect(unitPath({}, '/home/u', LEGACY_UNIT_NAME)).toBe('/home/u/.config/systemd/user/proc-watch-recorder.service');
 });
+
+test('service abandonné par systemd (AppImage supprimée puis unité corrigée) : compteur remis à zéro, second essai', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'pw-s-')), 'systemd/user/computer-watcher-recorder.service');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, recorderUnit(['/telechargements/app.AppImage']));
+  const calls: string[] = [];
+  let given = true;
+  const run = async (args: string[]) => {
+    calls.push(args[0]!);
+    if (args[0] === 'reset-failed') given = false;
+    return { ok: !(given && (args[0] === 'restart' || args.includes('--now'))), stdout: '' };
+  };
+  expect(await ensureRecorderService({ enabled: true, args: ['/a'], path, run })).toBe('updated');
+  expect(calls).toEqual(['daemon-reload', 'enable', 'restart', 'reset-failed', 'restart']);
+  given = true;
+  calls.length = 0;
+  expect(await ensureRecorderService({ enabled: true, args: ['/a'], path, run })).toBe('unchanged');
+  expect(calls).toEqual(['enable', 'reset-failed', 'enable']);
+});
