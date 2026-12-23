@@ -84,7 +84,9 @@ export interface PackagesIpcDeps {
 }
 
 export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
-  const dir = join(o.data, 'packages');
+  const fake = !o.packaged && !!o.env.PROC_WATCH_PACKAGES_FAKE;
+  // simulation : dossier à part, pour ne jamais mêler de faux passages au vrai historique
+  const dir = join(o.data, fake ? 'packages-demo' : 'packages');
   const checkDeps = realCheckDeps(join(dir, 'db'));
   const send = (channel: string, v: unknown) => {
     const w = o.window();
@@ -134,13 +136,12 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
         const flat = flatpaks.filter((u) => done.has(u.label)).map((u) => ({ name: u.label, from: u.from, to: u.to }));
         mkdirSync(dir, { recursive: true, mode: 0o700 });
         appendFileSync(runsPath, `${JSON.stringify(runRecord(s, flat))}\n`);
-        appendFileSync(appEventsPath(o.data), formatAppEvent(packagesRunEvent(s)));
+        if (!fake) appendFileSync(appEventsPath(o.data), formatAppEvent(packagesRunEvent(s)));
       } catch {
         // historique indisponible : le bilan reste affiché
       }
     },
   };
-  const fake = !o.packaged && !!o.env.PROC_WATCH_PACKAGES_FAKE;
   if (fake) console.error('Paquets : mises à jour simulées (PROC_WATCH_PACKAGES_FAKE)');
   const pkgs = createPackages(fake ? fakeDeps(real, Number(o.env.PROC_WATCH_PACKAGES_FAKE) || 1) : real);
   o.ipcMain.handle('packages:get', () => ({ view: pkgs.view(), progress: pkgs.progress() }));

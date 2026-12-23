@@ -9,7 +9,7 @@
 //   PACKAGES_ELECTRON_ARGS=--ozone-platform=wayland dbus-run-session -- kwin_wayland --virtual --no-lockscreen \
 //     --no-global-shortcuts --socket wl-test --exit-with-session 'node scripts/packages-e2e.mjs'
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron } from 'playwright';
@@ -110,7 +110,9 @@ async function everything() {
     assert.equal(boxes.length, 1, 'une seule confirmation');
     assert.match(boxes[0].detail, /une seule fois/);
     // historique : passage enregistré et retrouvé
-    assert.match(readFileSync(join(t.data, 'computer-watcher', 'app-events.jsonl'), 'utf8'), /packages_run/);
+    // une simulation n'écrit jamais dans le vrai historique
+    assert.match(readFileSync(join(t.data, 'computer-watcher', 'packages-demo', 'runs.jsonl'), 'utf8'), /"outcome":"partial"/);
+    for (const p of ['app-events.jsonl', 'packages']) assert.ok(!existsSync(join(t.data, 'computer-watcher', p)), p);
     await w.click('[data-testid="packages-tab-history"]');
     await w.waitForSelector('[data-testid="packages-history-entry"]');
     assert.match(await w.textContent('.pk-entry.kind-app'), /depuis cette page/);
