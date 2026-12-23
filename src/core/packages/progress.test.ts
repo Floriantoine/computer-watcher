@@ -56,17 +56,112 @@ describe('AUR', () => {
     p.line('aur', 'upgrading x...', 4);
     expect(p.view().lanes[0]!.done).toBe(1);
   });
+
+  it('sous-étapes : sources de tous les paquets, puis construction un à un ; ce qui n’a pas lieu est dit', () => {
+    const p = createProgress(plan({ aur: [u('a', null), u('b-bin', null)] }), 0);
+    const steps = () => p.view().sub!.steps.map((s) => ({ todo: '.', active: '>', done: 'x', skipped: '-' })[s.state]).join('');
+    const at = () => p.view().lanes[0]!.position;
+    const say = (...l: string[]) => l.forEach((x) => p.line('aur', x, (t += 1000)));
+    let t = 0;
+    p.start('aur', 0);
+    say('==> Making package: a 2-1 (date)', '==> Retrieving sources...');
+    expect([steps(), at()]).toEqual(['>.....', { index: 1, total: 2 }]);
+    say('==> Making package: b-bin 2-1 (date)', '==> Retrieving sources...', '==> Validating source files with sha256sums...');
+    expect([steps(), at()]).toEqual(['>.....', { index: 2, total: 2 }]);
+    say('==> Making package: b-bin 2-1 (date)', '==> Retrieving sources...');
+    expect(at()).toEqual({ index: 1, total: 2 });
+    say('==> Extracting sources...', '==> Sources are ready.', '==> Making package: b-bin 2-1 (date)', '==> Entering fakeroot environment...', '==> Creating package "b-bin"...', '  -> Compressing package...');
+    expect(steps()).toBe('xx-->.');
+    expect(p.view().sub).toMatchObject({ measure: null, since: t - 2000 });
+    p.activity({ active: true, packing: { doneKB: 300, totalKB: 1200 } }, t + 5000);
+    expect(p.view()).toMatchObject({ sub: { measure: { done: 300, total: 1200, unit: 'Ko' } }, activeAt: t + 5000, heardAt: t });
+    say('==> Finished making: b-bin 2-1 (date)');
+    expect(steps()).toBe('xx--x.');
+    // waf aligne ses compteurs avec une espace (vu avec lib32-tdb)
+    say('==> Making package: a 2-1 (date)', '==> Starting build()...', '[ 99/118] Compiling lib/a.c');
+    expect(p.view().sub?.measure).toEqual({ done: 99, total: 118, unit: 'n' });
+    expect(at()).toEqual({ index: 2, total: 2 });
+    say('==> Starting check()...', 'installing vala...');
+    expect(p.view()).toMatchObject({ sub: null, current: { name: 'vala', step: 'Outil nécessaire à la compilation' } });
+    say('upgrading a...');
+    expect(steps()).toBe('x-xx->');
+  });
+
+  it('plusieurs fichiers sources s’additionnent, et deux relevés trop proches ne donnent pas de vitesse absurde', () => {
+    const p = createProgress(plan({ aur: [u('x', null)] }), 0);
+    const curl = (pct: number, got: string, avg: string, at: number) => p.line('aur', `${pct} 100.0M ${pct} ${got}   0      0 ${avg}      0   00:01   00:01         ${avg}`, at);
+    p.start('aur', 0);
+    p.line('aur', '==> Making package: x 2-1 (date)', 0);
+    p.line('aur', '  -> Downloading un.deb...', 0);
+    curl(20, '20.0M', '20.0M', 1000);
+    curl(100, '100.0M', '90.0M', 1100);
+    expect(Math.max(...p.view().speeds)).toBeLessThan(100_000);
+    p.line('aur', '  -> Downloading deux.deb...', 1200);
+    curl(50, '50.0M', '50.0M', 2200);
+    expect(p.view().downloadedKB).toBe(150 * 1024);
+  });
 });
 
 it('Flatpak : pourcentage de flatpak × taille annoncée', () => {
   const p = createProgress(plan({ flatpak: [u('a', 1000), u('b', 1000)] }), 0);
-  p.start('flatpak');
-  p.flatpakItem(0, u('a', 1000));
-  p.flatpakLine(0, 'Updating… ██████████            50%  12.0 MB/s');
+  p.start('flatpak', 0);
+  p.flatpakItem(0, u('a', 1000), 0);
+  p.flatpakLine(0, 'Updating…                        0%  0 bytes/s', 0);
+  p.flatpakLine(0, 'Updating… ██████████            50%  12.0 MB/s', 50);
   expect(p.view()).toMatchObject({ percent: 25, download: { doneKB: 500, totalKB: 1000 }, speedKBs: 12e6 / 1024 });
+  p.flatpakLine(0, 'Updating… ████████████████████ 100%  12.0 MB/s', 100);
   p.flatpakDone(true);
-  p.flatpakItem(1, u('b', 1000));
+  p.flatpakItem(1, u('b', 1000), 100);
   expect(p.view()).toMatchObject({ percent: 50, done: 1, downloadedKB: 1000 });
+});
+
+it('Flatpak : une application et ses environnements, chacun avec son pourcentage ; octets reçus, pas le maximum annoncé', () => {
+  const p = createProgress(plan({ flatpak: [u('Flatseal', 1100)] }), 0);
+  p.start('flatpak', 0);
+  p.flatpakItem(0, u('Flatseal', 1100), 0);
+  // sortie réelle de flatpak 1.16 (espaces insécables)
+  for (const l of [
+    ' 1.\t   \torg.freedesktop.Platform.GL.default\t25.08\tu\tflathub\t< 100.0\u00a0MB', ' 2.\t   \torg.gnome.Platform.Locale\t50\tu\tflathub\t< 300.0\u00a0MB (partial)',
+    ' 3.\t   \tcom.github.tchx84.Flatseal\tstable\tu\tflathub\t< 1.1\u00a0MB', ' 4.\t   \torg.gnome.Platform\t49\tr', 'Updating 1/4…                        0%  0 bytes/s',
+  ]) p.flatpakLine(0, l, 0);
+  p.flatpakLine(0, 'Updating 1/4… ████████████████████ 100%  50.0\u00a0MB/s', 2000);
+  p.flatpakLine(0, 'Updating 2/4…                        0%  0 bytes/s', 2000);
+  p.flatpakLine(0, 'Updating 2/4… ██████████            50%  10.0\u00a0MB/s', 3000);
+  const v = p.view();
+  expect(v.sub?.steps).toEqual([{ label: 'GL.default', state: 'done' }, { label: 'Platform.Locale', state: 'active' }, { label: 'Flatseal', state: 'todo' }, { label: 'Platform', state: 'todo' }]);
+  expect(v.sub?.measure).toEqual({ done: 50, total: 100, unit: '%' });
+  expect(v.current?.step).toBe('Morceau 2 sur 4');
+  expect(v.lanes[0]!.fraction).toBeCloseTo(250 / 401.1, 2);
+  expect(v.downloadedKB).toBe(Math.round(100e6 / 1024) + Math.round(10e6 / 1024));
+});
+
+describe('sous-étapes du système', () => {
+  const steps = (p: ReturnType<typeof createProgress>) => p.view().sub?.steps.map((s) => `${{ todo: '.', active: '>', done: 'x', skipped: '-' }[s.state]}${s.label}`).join(' ');
+  it('instantané automatique, crochet en échec gardé, retrait ; une reprise revient au téléchargement', () => {
+    const p = createProgress(plan({ official: [u('a')], removeTargets: ['b'], hookSnapshot: 'timeshift' }), 0);
+    p.start('pacman');
+    p.phase('download');
+    expect(steps(p)).toBe('>Téléchargement .Vérification .Instantané .Installation .Finalisation .Retrait');
+    p.line('pacman', 'checking keyring...', 1);
+    p.phase('download');
+    expect(steps(p)).toMatch(/^>Téléchargement \.Vérification/);
+    p.phase('install');
+    for (const l of ['checking keyring...', ':: Running pre-transaction hooks...', '(1/3) Creating Timeshift snapshot before upgrade...']) p.line('pacman', l, 2);
+    expect(steps(p)).toMatch(/^xTéléchargement xVérification >Instantané/);
+    for (const l of [':: Processing package changes...', 'upgrading a...', ':: Running post-transaction hooks...', '(1/2) Arming ConditionNeedsUpdate...', '(2/2) Updating linux initcpios...', "==> ERROR: module not found: 'crc32c_intel'", 'error: command failed to execute correctly']) p.line('pacman', l, 3);
+    expect(p.view().sub?.measure).toEqual({ done: 2, total: 2, unit: 'n' });
+    expect(p.failedHooks()).toEqual([{ hook: 'Updating linux initcpios', lines: ["==> ERROR: module not found: 'crc32c_intel'"] }]);
+    p.phase('remove');
+    p.line('pacman', 'removing b...', 4);
+    expect(steps(p)).toMatch(/xFinalisation >Retrait$/);
+    expect(p.view().current).toMatchObject({ name: 'b', step: 'Retrait' });
+  });
+  it('instantané pris par la page : première étape', () => {
+    const p = createProgress(plan({ official: [u('a')], snapshot: 'snapper' }), 0);
+    p.start('pacman');
+    p.step('pacman', 'Instantané du système', 'Point de retour');
+    expect(steps(p)).toMatch(/^>Instantané \.Téléchargement/);
+  });
 });
 
 it('jamais 100 % avant la fin, et les .pacnew sont relevés', () => {

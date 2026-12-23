@@ -3,7 +3,7 @@ import { ArrowUpCircle, Camera, CheckCircle2, ChevronDown, ChevronRight, Package
 import type { ProgressView } from '../../../core/packages/progress';
 import { PKG_SOURCES, type ConsoleLine, type PackagesCheck, type PackagesRequest, type PackagesView, type PkgSource, type PkgUpdate, type RunSummary } from '../../../core/packages/types';
 import { formatAge, formatKB } from '../format';
-import { STALE_MS, SOURCE_HINTS, SOURCE_LABELS, defaultOff, defaultSolutions, formatElapsed, matches, requestFor, requestForOne, selection, snapshotText, solutionText, summaryTitle, undecided, type Solutions } from '../packages';
+import { STALE_MS, SOURCE_HINTS, SOURCE_LABELS, defaultOff, defaultSolutions, formatElapsed, matches, requestFor, requestForOne, selection, snapshotText, solutionText, summaryTitle, undecided, versionText, type Solutions } from '../packages';
 import { ipcErrorMessage } from '../viewModel';
 import { PackagesHistory } from './PackagesHistory';
 import { PackagesShow } from './PackagesShow';
@@ -30,6 +30,7 @@ export function PackagesSummary({ s, onClose }: { s: RunSummary; onClose: () => 
       </div>
       {s.message && <p className="pk-why">{s.message}</p>}
       {s.reboot && <p><RotateCcw size={13} strokeWidth={2} /> Le noyau a changé : redémarre l’ordinateur quand tu peux.</p>}
+      {s.warnings.map((w) => <p key={w.title} className={w.calm ? '' : 'pk-why'} data-testid="packages-warning"><TriangleAlert size={13} strokeWidth={2} /> <b>{w.title}</b>{w.calm && ' (sans danger)'} : {w.detail}</p>)}
       {s.fixes.filter((f) => f.ok).map((f, i) => <p key={i}><Wrench size={13} strokeWidth={2} /> Corrigé tout seul ({SOURCE_LABELS[f.source]}{f.packages.length > 0 && `, ${f.packages.join(', ')}`}) : {f.label.toLowerCase()}</p>)}
       {s.snapshot && <p><Camera size={13} strokeWidth={2} /> Instantané pris avant l’installation : <span className="mono">{s.snapshot}</span></p>}
       {s.removed.length > 0 && <p>Paquets retirés : {s.removed.join(', ')}</p>}
@@ -100,7 +101,7 @@ function Section({ check, source, off, query, busy, blocked, onToggle, onRun, so
         {u.orphan && <em className="pk-tag" title="Plus rien ne s’en sert : le mettre à jour est inutile">inutilisé</em>}
         {u.runtime && <em className="pk-tag">environnement</em>}
       </span>
-      <span className="mono ver">{u.from ?? '?'} → {u.to ?? 'nouvelle révision'}</span>
+      <span className="mono ver">{versionText(u.from, u.to)}</span>
       <span className="mono size">{u.sizeKB ? formatKB(u.sizeKB) : ''}</span>
       <button className="pk-one" disabled={busy} title={source === 'pacman' ? 'Ce paquet seulement (mise à jour partielle, déconseillée)' : 'Ce paquet seulement'} aria-label={`Mettre à jour ${u.label}`} onClick={() => onRun(requestForOne(source, u.id, snapshot))}>
         <ArrowUpCircle size={14} strokeWidth={2} />

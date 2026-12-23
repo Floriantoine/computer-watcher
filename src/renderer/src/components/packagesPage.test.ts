@@ -4,14 +4,15 @@ import { describe, expect, it } from 'vitest';
 import type { HistoryEntry } from '../../../core/packages/history';
 import type { RunSummary } from '../../../core/packages/types';
 import { fakeCheck } from '../../../main/packagesFake';
-import { badgeCount, defaultOff, defaultSolutions, entryCounts, entryTitle, formatDays, formatElapsed, monthLabel, requestFor, requestForOne, selection, snapshotText, summaryTitle, undecided } from '../packages';
+import { badgeCount, defaultOff, defaultSolutions, entryCounts, entryTitle, formatDays, formatElapsed, laneStep, measureText, monthLabel, quietText, requestFor, requestForOne, selection, snapshotText, summaryTitle, undecided, versionText } from '../packages';
 import { MonthBars } from './PackagesHistory';
 import { PackagesPage, PackagesSummary } from './PackagesPage';
+import { PackagesSteps } from './PackagesShow';
 import { NAV_TABS } from './TopNav';
 
 const check = fakeCheck(Date.now());
 const summary = (x: Partial<RunSummary> = {}): RunSummary => ({
-  at: 1, durationMs: 65_000, outcome: 'done', results: [{ source: 'pacman', ok: ['a', 'b'], failed: [], skipped: null }], removed: [], fixes: [], reboot: false, pacnew: [], snapshot: null, downloadedKB: 0, message: null, logPath: '/j', ...x,
+  at: 1, durationMs: 65_000, outcome: 'done', results: [{ source: 'pacman', ok: ['a', 'b'], failed: [], skipped: null }], removed: [], fixes: [], reboot: false, warnings: [], pacnew: [], snapshot: null, downloadedKB: 0, message: null, logPath: '/j', ...x,
 });
 
 describe('demandes', () => {
@@ -45,10 +46,32 @@ describe('page', () => {
     expect(html.match(/Disque plein\./g)).toHaveLength(1);
     expect(html).toContain('et 35 autres');
   });
+  it('sous-étapes : mesure et durée sur l’étape active, étapes sans objet dites en texte', () => {
+    const steps = [{ label: 'Sources', state: 'done' as const }, { label: 'Compilation', state: 'active' as const }, { label: 'Tests', state: 'skipped' as const }];
+    const html = (measure: Parameters<typeof measureText>[0] | null) => renderToStaticMarkup(createElement(PackagesSteps, { sub: { steps, measure, since: 1000 }, source: 'aur', now: 23_000 }));
+    expect(html({ done: 97, total: 118, unit: 'n' })).toMatch(/aria-current="step"[\s\S]*width:82\.2[\s\S]*97 \/ 118 · 0:22[\s\S]*sans objet/);
+    expect(html(null)).toMatch(/is-active is-blind[\s\S]*0:22/);
+  });
+  it('avertissement dans le bilan, rassurant quand il l’est', () => {
+    const html = (calm: boolean) => renderToStaticMarkup(createElement(PackagesSummary, { s: summary({ warnings: [{ title: 'Image créée sans x', detail: 'd', calm }] }), onClose: () => {} }));
+    expect(html(true)).toContain('(sans danger)');
+    expect(html(false)).toMatch(/pk-why[\s\S]*Image créée sans x/);
+  });
   it('barres par mois lisibles au clavier et sans couleur', () => {
     const html = renderToStaticMarkup(createElement(MonthBars, { months: [{ key: '2026-11', updated: 0 }, { key: '2026-12', updated: 692 }] }));
     expect(html).toContain('décembre 2026 : 692 paquets mis à jour');
   });
+});
+
+it('signe de vie, mesures, rang et versions', () => {
+  const at = (heardAt: number, activeAt: number | null) => quietText({ heardAt, activeAt }, 300_000);
+  expect([at(290_000, 0), at(120_000, 299_000), at(120_000, 200_000), at(0, null)]).toEqual([
+    null, { text: 'toujours au travail, sans message depuis 3:00', stuck: false }, { text: 'aucune activité depuis 1:40', stuck: true }, null,
+  ]);
+  expect([measureText({ done: 50, total: 100, unit: '%' }), measureText({ done: 3, total: 8, unit: 'n' })]).toEqual(['50 %', '3 / 8']);
+  const lane = { source: 'aur' as const, state: 'running' as const, total: 14, done: 0, failed: 0, fraction: 0, step: 'Compilation', position: { index: 3, total: 14 } };
+  expect([laneStep(lane), laneStep({ ...lane, position: null }), laneStep({ ...lane, state: 'done', step: 'Terminé' })]).toEqual(['Compilation · paquet 3 sur 14', 'Compilation', 'Terminé']);
+  expect([versionText('1', '2'), versionText('2.4.1', '2.4.1'), versionText(null, null), versionText(null, '3')]).toEqual(['1 → 2', '2.4.1 nouvelle révision', 'nouvelle révision', '? → 3']);
 });
 
 it('textes', () => {

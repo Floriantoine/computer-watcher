@@ -56,6 +56,7 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
     return c;
   };
   let networkCut = true;
+  let packing: { doneKB: number; totalKB: number } | null = null;
   let cancelled = false;
 
   const session = (): RootSession => ({
@@ -94,7 +95,8 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
         }
         on.line?.(':: Running post-transaction hooks...');
         for (let i = 1; i <= 6; i++) {
-          on.line?.(`(${i}/6) Hook ${i}...`);
+          on.line?.(i === 3 ? '(3/6) Updating linux initcpios...' : `(${i}/6) Hook ${i}...`);
+          if (i === 3) for (const l of ["==> ERROR: module not found: 'crc32c_intel'", "==> Creating zstd-compressed initcpio image: '/boot/initramfs-linux-cachyos.img'", 'error: command failed to execute correctly']) on.line?.(l);
           await wait(90);
         }
         if (verb === 'upgrade' && args[1] !== '-') on.phase?.('remove');
@@ -102,10 +104,14 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
       }
       if (verb === 'flatpak') {
         const u = base.sources.flatpak.updates.find((x) => x.ref === args[0])!;
-        for (let i = 0; i <= 20; i++) {
-          if (cancelled) return 75;
-          on.line?.(`Updating… ${'█'.repeat(i)} ${i * 5}%  ${(18 + 6 * Math.sin(i)).toFixed(1)} MB/s`);
-          await wait(70);
+        const parts = u.runtime ? [u.name] : ['org.freedesktop.Platform.GL.default', 'org.gnome.Platform.Locale', u.name];
+        parts.forEach((n, i) => on.line?.(` ${i + 1}.\t   \t${n}\tstable\tu\tflathub\t< ${(u.sizeKB! / 1000 / parts.length).toFixed(1)}\u00a0MB`));
+        for (const [k] of parts.entries()) {
+          for (let i = 0; i <= 8; i++) {
+            if (cancelled) return 75;
+            on.line?.(`Updating${parts.length > 1 ? ` ${k + 1}/${parts.length}` : ''}… ${'█'.repeat(i)} ${Math.round(i * 12.5)}%  ${(18 + 6 * Math.sin(i)).toFixed(1)}\u00a0MB/s`);
+            await wait(60);
+          }
         }
         done(u.name);
         return 0;
@@ -136,6 +142,8 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
     mirrorTool: () => null,
     kernelGone: () => versions.get('linux-cachyos') === all.get('linux-cachyos')!.to,
     sleep: (ms) => wait(ms / 4),
+    activity: () => ({ active: true, packing }),
+    seenBeforeBoot: async () => Date.parse('2026-12-06T12:13:35-05:00'),
     async runUser(bin, { args, onLine, signal }) {
       if (bin.endsWith('gpg')) return 0;
       const names = args.slice(args.indexOf('--') + 1);
@@ -157,14 +165,25 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
           if (!names.includes('argagg') && names.length === 1 && failedCheck) ready.push(n);
           continue;
         }
-        await say('==> Starting build()...');
-        for (let i = 1; i <= 10; i++) await say(`[${String(i * 10).padStart(3)}%] Building CXX object src/${n}-${i}.o`, 70);
+        await say('==> Validating source files with sha256sums...');
+        await say('==> Extracting sources...');
+        await say('==> Starting prepare()...');
+        if (!n.endsWith('-bin')) {
+          await say('==> Starting build()...');
+          for (let i = 1; i <= 10; i++) await say(`[${String(i * 11).padStart(3)}/118] Compiling src/${n}-${i}.cpp`, 70);
+        }
         if (n === 'argagg' && !nocheck) {
           failedCheck = true;
           await say('==> Starting check()...');
           await say('==> ERROR: A failure occurred in check().');
           continue;
         }
+        for (const l of ['==> Entering fakeroot environment...', '==> Starting package()...', `==> Creating package "${n}"...`, '  -> Generating .PKGINFO file...', '  -> Generating .MTREE file...', '  -> Compressing package...']) await say(l);
+        for (let i = 1; i <= 4; i++) {
+          packing = { doneKB: i * 95_000, totalKB: 400_000 };
+          await wait(400);
+        }
+        packing = null;
         await say(`==> Finished making: ${n} ${all.get(n)?.to}`);
         ready.push(n);
       }

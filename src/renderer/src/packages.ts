@@ -2,6 +2,7 @@
 import { checkedByDefault, recommended } from '../../core/packages/plan';
 import { PKG_SOURCES, type Blocker, type PackagesCheck, type PackagesRequest, type PkgSource, type PkgUpdate, type RunSummary, type SolutionKind } from '../../core/packages/types';
 import type { HistoryEntry } from '../../core/packages/history';
+import type { LaneView, Measure, ProgressView } from '../../core/packages/progress';
 import { formatKB } from './format';
 
 export const SOURCE_LABELS: Record<PkgSource, string> = { pacman: 'Système', aur: 'AUR', flatpak: 'Flatpak' };
@@ -56,7 +57,26 @@ export function formatElapsed(ms: number): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return s >= 3600 ? `${Math.floor(s / 3600)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}` : `${Math.floor(s / 60)}:${p(s % 60)}`;
 }
-export const formatEta = (sec: number | null) => (sec === null ? null : sec < 60 ? 'moins d’une minute' : `≈ ${Math.round(sec / 60)} min`);
+/** Mesure d'une sous-étape, telle que l'outil la donne. */
+export function measureText(m: Measure): string {
+  if (m.unit === '%') return `${m.done} %`;
+  const f = m.unit === 'Ko' ? formatKB : String;
+  return m.total === null ? f(m.done) : m.unit === 'Ko' ? `${f(m.done)} sur ${f(m.total)}` : `${m.done} / ${m.total}`;
+}
+export const laneStep = (l: LaneView) => (l.state === 'running' && l.position && l.position.total > 1 ? `${l.step} · paquet ${l.position.index} sur ${l.position.total}` : l.step);
+/** Au-delà, le silence d'un outil inquiète : l'app dit s'il travaille encore. */
+export const QUIET_MS = 20_000;
+export const STUCK_MS = 60_000;
+export function quietText(p: Pick<ProgressView, 'heardAt' | 'activeAt'>, now: number): { text: string; stuck: boolean } | null {
+  const quiet = now - p.heardAt;
+  if (quiet < QUIET_MS || p.activeAt === null) return null;
+  const idle = now - p.activeAt;
+  if (idle >= STUCK_MS) return { text: `aucune activité depuis ${formatElapsed(idle)}`, stuck: true };
+  return { text: `toujours au travail, sans message depuis ${formatElapsed(quiet)}`, stuck: false };
+}
+/** Même numéro de version : Flatpak a reconstruit l'application sans la renommer. */
+export const versionText = (from: string | null, to: string | null) => (to === null || from === to ? `${from ?? to ?? ''} nouvelle révision`.trim() : `${from ?? '?'} → ${to}`);
+export const formatEta = (sec: number | null) => (sec === null ? null : sec < 60 ? 'moins d’1 min' : `≈ ${Math.round(sec / 60)} min`);
 
 export function summaryTitle(s: RunSummary): string {
   const ok = s.results.reduce((n, r) => n + r.ok.length, 0);

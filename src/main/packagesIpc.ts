@@ -1,19 +1,21 @@
 // IPC `packages:*` (page Paquets). Le renderer n'envoie que des identifiants de la dernière vérification et un choix de
 // solution ; le main valide, demande confirmation (boîte native), puis déroule la mise à jour.
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, type WriteStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { release } from 'node:os';
+import { release, uptime } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserWindow, IpcMain, MessageBoxOptions } from 'electron';
 import { historyView, type HistoryView, type RunRecord } from '../core/packages/history';
 import { parseInstalled } from '../core/packages/parse';
 import { planConfirmation } from '../core/packages/plan';
+import { seenBeforeBoot } from '../core/packages/warnings';
 import type { PkgUpdate, RunSummary } from '../core/packages/types';
 import { appEventsPath } from '../core/paths';
 import { formatAppEvent, type PackagesRunEvent } from '../core/history/events';
 import { PKEXEC } from './earlyoom';
 import { createPackages, type Packages, type PackagesDeps } from './packages';
+import { createActivity } from './packagesActivity';
 import { checkPackages, findHelper, preflight, realCheckDeps, runTool, toolEnv } from './packagesCheck';
 import { startElevator } from './packagesElevate';
 import { fakeDeps } from './packagesFake';
@@ -21,13 +23,24 @@ import { SESSION_ARGV0, SESSION_SCRIPT, lineSplitter, openSession } from './pack
 
 const KILL_AFTER_MS = 8_000;
 
+/** Outils en cours, pour le signe de vie. */
+const running = new Set<number>();
+function follow<C extends ChildProcess>(c: C): C {
+  const { pid } = c;
+  if (pid) {
+    running.add(pid);
+    c.once('exit', () => running.delete(pid));
+  }
+  return c;
+}
+
 /** Le seul endroit de la page qui demande le mot de passe : une fois par mise à jour. `detached` : survit à un ^C du terminal. */
-const spawnSession = () => spawn(PKEXEC, ['/usr/bin/bash', '-c', SESSION_SCRIPT, SESSION_ARGV0], { stdio: 'pipe', detached: true, env: toolEnv() }) as ChildProcessWithoutNullStreams;
+const spawnSession = () => follow(spawn(PKEXEC, ['/usr/bin/bash', '-c', SESSION_SCRIPT, SESSION_ARGV0], { stdio: 'pipe', detached: true, env: toolEnv() }) as ChildProcessWithoutNullStreams);
 
 /** Outil de l'utilisateur dans son propre groupe : l'annulation arrête aussi les compilateurs qu'il a lancés. */
 const runUser: PackagesDeps['runUser'] = (bin, o) =>
   new Promise((resolve) => {
-    const c = spawn(bin, o.args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: toolEnv({ PWD: process.env.HOME ?? '/' }), cwd: process.env.HOME ?? '/' });
+    const c = follow(spawn(bin, o.args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: toolEnv({ PWD: process.env.HOME ?? '/' }), cwd: process.env.HOME ?? '/' }));
     if (c.pid) o.onPid?.(c.pid);
     let timer: NodeJS.Timeout | null = null;
     const signal = (s: NodeJS.Signals) => {
@@ -115,6 +128,8 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
     flatpak: '/usr/bin/flatpak',
     mirrorTool: () => (['cachyos-rate-mirrors', 'pacman-mirrors', 'reflector'] as const).find((n) => checkDeps.bin(n)) ?? null,
     kernelGone: () => existsSync('/usr/lib/modules') && !existsSync(join('/usr/lib/modules', release(), 'kernel')) && !existsSync(join('/usr/lib/modules', release(), 'modules.dep')),
+    activity: createActivity(() => running),
+    seenBeforeBoot: async (text) => seenBeforeBoot(await readFile('/var/log/pacman.log', 'utf8'), text, Date.now() - uptime() * 1000),
     log: {
       path: logPath,
       open() {

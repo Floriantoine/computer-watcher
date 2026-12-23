@@ -114,6 +114,8 @@ export interface RunSummary {
   fixes: Fix[];
   /** Le noyau en cours n'a plus ses modules sur le disque. */
   reboot: boolean;
+  /** Ce qui a raté à côté d'une installation réussie. */
+  warnings: RunWarning[];
   /** Fichiers de configuration à fusionner (.pacnew). */
   pacnew: string[];
   /** Instantané pris avant l'installation (nom ou numéro), ou null. */
@@ -123,6 +125,9 @@ export interface RunSummary {
   message: string | null;
   logPath: string | null;
 }
+
+/** `calm` : sans conséquence, d'après ce qui s'est déjà passé sur cet ordinateur. */
+export interface RunWarning { title: string; detail: string; calm: boolean }
 
 /** Correctif que l'app sait tenter elle-même après un échec. */
 export type RemedyId =

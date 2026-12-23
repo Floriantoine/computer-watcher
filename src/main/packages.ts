@@ -4,6 +4,8 @@
 import { diagnose, lastError, snapshotProblem } from '../core/packages/remedies';
 import { buildPlan, isPackagesRequest, needsRoot, planSize, recommended, type Plan } from '../core/packages/plan';
 import { createProgress, type LaneState, type ProgressView } from '../core/packages/progress';
+import { explainHook, warningKey } from '../core/packages/warnings';
+import type { Activity } from './packagesActivity';
 import { stripAnsi } from '../core/packages/parse';
 import type {
   ApplyOutcome, AurHelper, ConsoleLine, Fix, PackagesCheck, PackagesView, PkgSource, PkgUpdate, Preflight, Problem, Remedy, RunSummary, SourceResult,
@@ -28,6 +30,10 @@ export interface PackagesDeps {
   mirrorTool(): string | null;
   /** Le noyau en cours n'a plus ses modules sur le disque. */
   kernelGone(): boolean;
+  /** Relevé des processus lancés (null : aucun). */
+  activity(): Activity | null;
+  /** Date du même message dans le journal de pacman, s'il est antérieur au dernier démarrage. */
+  seenBeforeBoot(text: string): Promise<number | null>;
   log: { path: string | null; open(): void; write(line: string): void; close(): void };
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -38,6 +44,7 @@ export interface PackagesDeps {
 }
 
 export const TICK_MS = 250;
+const ACTIVITY_MS = 2_000;
 const LOCK_WAIT_MS = 5_000;
 const LOCK_TRIES = 24;
 const ANSWER_MS = 30 * 60_000;
@@ -146,6 +153,10 @@ export function createPackages(d: PackagesDeps) {
       d.onProgress(p.view());
     };
     const timer = setInterval(flush, TICK_MS);
+    const pulse = setInterval(() => {
+      const a = d.activity();
+      if (a) p.activity(a, d.now());
+    }, ACTIVITY_MS);
     /** Sortie d'une étape, gardée pour le diagnostic. */
     const capture = () => {
       const lines: string[] = [];
@@ -247,7 +258,7 @@ export function createPackages(d: PackagesDeps) {
       const names = plan.official.map((u) => u.name);
       const opt = { overwrite: [] as string[], replace: plan.replace, noHook: false };
       const tried = new Set<Remedy['id']>();
-      p.start('pacman');
+      p.start('pacman', d.now());
       const noSnapshot = await takeSnapshot();
       if (noSnapshot !== null || signal.aborted) {
         if (signal.aborted) finish('pacman', { ok: [], failed: [], skipped: 'Annulé' }, 'cancelled');
@@ -256,7 +267,7 @@ export function createPackages(d: PackagesDeps) {
       }
       for (let n = 0; ; n++) {
         const out = capture();
-        const on = { line: (l: string) => out.add('pacman', l), phase: (x: string) => p.phase(x), bytes: (x: number) => p.bytes(x, d.now()) };
+        const on = { line: (l: string) => out.add('pacman', l), phase: (x: string) => p.phase(x, d.now()), bytes: (x: number) => p.bytes(x, d.now()) };
         const join = (a: readonly string[]) => (a.length ? a.join(',') : '-');
         const code = await patient(() => (plan.system
           ? session!.run('upgrade', [join(plan.assume), join(plan.removeTargets), join(opt.overwrite), opt.replace ? '1' : '0', opt.noHook ? '1' : '0'], on)
@@ -383,7 +394,7 @@ export function createPackages(d: PackagesDeps) {
         if (!pb.remedy.auto && !asked) return () => aurFix(u, text, tried, o, pb);
         asked = undefined;
         if (!(await fix(pb, tried, apply))) return null;
-        p.start('aur');
+        p.start('aur', d.now());
         const failed = await aurPass([u], o);
         if (!failed.size) return null;
         text = failed.get(u.name)!;
@@ -399,7 +410,7 @@ export function createPackages(d: PackagesDeps) {
     };
     async function runAur(): Promise<void> {
       if (!helper) return finish('aur', { ok: [], failed: plan.aur.map((u) => ({ name: u.name, reason: 'yay et paru sont introuvables.' })), skipped: null });
-      p.start('aur');
+      p.start('aur', d.now());
       const failed = await aurPass(plan.aur, { nocheck: false, rebuild: false, replace: false, overwrite: [] });
       for (const [name, text] of failed) {
         if (signal.aborted) break;
@@ -410,17 +421,17 @@ export function createPackages(d: PackagesDeps) {
     }
 
     async function runFlatpak(): Promise<void> {
-      p.start('flatpak');
+      p.start('flatpak', d.now());
       const ok: string[] = [];
       const failed: SourceResult['failed'] = [];
       const repaired = new Set<string>();
       for (const [i, u] of plan.flatpak.entries()) {
         const tried = new Set<Remedy['id']>(repaired.has(u.installation!) ? ['flatpak-repair'] : []);
         for (let n = 0; !signal.aborted; n++) {
-          p.flatpakItem(i, u);
+          p.flatpakItem(i, u, d.now());
           const out = capture();
           const line = (l: string) => {
-            p.flatpakLine(i, l);
+            p.flatpakLine(i, l, d.now());
             out.add('flatpak', l);
           };
           const code = u.installation === 'system' ? await session!.run('flatpak', [u.ref!], { line }) : await d.runUser(d.flatpak, { args: ['update', '--user', '-y', u.ref!], signal, onLine: line });
@@ -470,12 +481,17 @@ export function createPackages(d: PackagesDeps) {
     session?.end();
     session = null;
     clearInterval(timer);
+    clearInterval(pulse);
+    const warnings = await Promise.all(p.failedHooks().map(async (h) => {
+      const key = warningKey(h);
+      return explainHook(h, key ? await d.seenBeforeBoot(key).catch(() => null) : null);
+    }));
     p.end();
     const okCount = results.reduce((s, r) => s + r.ok.length, 0);
     const bad = message !== null || results.some((r) => r.failed.length || (r.skipped !== null && r.skipped !== 'Annulé'));
     last = {
       at: d.now(), durationMs: d.now() - startedAt, outcome: signal.aborted ? 'cancelled' : bad ? (okCount ? 'partial' : 'failed') : 'done',
-      results, removed: [...removed], fixes, reboot: d.kernelGone(), pacnew: p.pacnew(), snapshot: snapshot ?? p.snapshot(), downloadedKB: p.downloadedKB(), message, logPath: d.log.path,
+      results, removed: [...removed], fixes, reboot: d.kernelGone(), warnings, pacnew: p.pacnew(), snapshot: snapshot ?? p.snapshot(), downloadedKB: p.downloadedKB(), message, logPath: d.log.path,
     };
     flush();
     d.log.write(`Fin : ${last.outcome}, ${okCount} sur ${planSize(plan)}`);

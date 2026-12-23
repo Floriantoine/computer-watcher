@@ -73,6 +73,22 @@
 .pk-now { min-width: 0; padding-left: 12px; border-left: 3px solid var(--src, var(--track)); }
 .pk-now small { color: var(--label); font-size: 12px; }
 .pk-now b { display: block; font-size: 21px; font-weight: 600; letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-now .mono em { margin-left: 12px; font-style: normal; color: var(--label); }
+.pk-now .mono em.stuck { color: var(--amber); }
+.pk-steps { list-style: none; margin: 0; padding: 0; min-height: 41px; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.pk-steps li { min-width: 0; font-size: 11.5px; color: var(--muted); }
+.pk-steps .bar { margin-bottom: 5px; }
+.pk-steps .bar i { width: 0; background: var(--src); }
+.pk-steps .name { display: flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-steps .name svg { flex: none; color: var(--src); }
+.pk-steps small { display: block; font-size: 10.5px; color: var(--label); white-space: nowrap; }
+.pk-steps .is-done { color: var(--text-2); }
+.pk-steps .is-done .bar i { width: 100%; opacity: 0.55; }
+.pk-steps .is-active { color: var(--text); font-weight: 600; }
+.pk-steps .is-active small { font-weight: 400; }
+.pk-steps .is-skipped { opacity: 0.45; }
+.pk-steps .is-blind .bar i { width: 34%; animation: pk-blind 1.5s ease-in-out infinite alternate; }
+@keyframes pk-blind { from { transform: translateX(0); } to { transform: translateX(194%); } }
 .pk-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .pk-tiles .spark { margin: 0; width: 100%; }
 .pk-lanes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }

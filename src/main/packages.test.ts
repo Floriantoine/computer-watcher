@@ -18,7 +18,7 @@ function setup(x: Partial<PackagesDeps> = {}) {
     throw new Error('non simulé');
   };
   const base: PackagesDeps = {
-    check: none, simulate: none, installed: none, openSession: none, elevator: none, helper: () => null, runUser: none, flatpak: '/usr/bin/flatpak', mirrorTool: () => null, kernelGone: () => false,
+    check: none, simulate: none, installed: none, openSession: none, elevator: none, helper: () => null, runUser: none, flatpak: '/usr/bin/flatpak', mirrorTool: () => null, kernelGone: () => false, activity: () => null, seenBeforeBoot: async () => null,
     confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
     onView: (v) => {
       if (v.fixing) seen.fixing.push(v.fixing);
@@ -49,6 +49,7 @@ describe('tout mettre à jour', () => {
     expect(Object.fromEntries(s.results.map((r) => [r.source, [r.ok.length, r.failed.map((f) => f.name)]]))).toEqual({ pacman: [24, []], aur: [2, ['tidal-hifi']], flatpak: [3, []] });
     expect(s.removed).toEqual(['lib32-libcap', 'lib32-pam', 'lib32-audit']);
     expect(s.reboot).toBe(true);
+    expect(s.warnings).toEqual([expect.objectContaining({ title: 'Image de démarrage créée sans crc32c_intel', calm: true })]);
     expect(s.snapshot).toBe('2026-12-23_10-00-00');
   });
 

@@ -1,10 +1,10 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { CircleStop, Hammer, TerminalSquare, Wrench } from 'lucide-react';
-import type { LaneView, ProgressView } from '../../../core/packages/progress';
+import { Check, CircleStop, Hammer, TerminalSquare, Wrench } from 'lucide-react';
+import type { LaneView, ProgressView, SubView } from '../../../core/packages/progress';
 import type { ConsoleLine, PkgSource, Problem } from '../../../core/packages/types';
 import { formatKB } from '../format';
-import { SOURCE_LABELS, formatElapsed, formatEta, formatSpeed } from '../packages';
+import { SOURCE_LABELS, formatElapsed, formatEta, formatSpeed, laneStep, measureText, quietText, versionText } from '../packages';
 import { Sparkline } from './charts/Sparkline';
 import { AnimatedNumber } from './ui';
 
@@ -38,13 +38,33 @@ export const PackagesRing = memo(function PackagesRing({ percent, lanes, childre
   );
 });
 
-function Elapsed({ since }: { since: number }) {
+function useNow(): number {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  return <>{formatElapsed(now - since)}</>;
+  return now;
+}
+
+/** Sous-étapes de l'élément en cours. Sans mesure de l'outil, la barre s'anime sans prétendre à un pourcentage. */
+export function PackagesSteps({ sub, source, now }: { sub: SubView | null; source: PkgSource | null; now: number }) {
+  return (
+    <ol className={`pk-steps${source ? ` src-${source}` : ''}`} data-testid="packages-steps" aria-label="Sous-étapes">
+      {(sub?.steps ?? []).map((s, i) => {
+        const on = s.state === 'active';
+        const m = on ? sub!.measure : null;
+        const f = m?.total ? Math.min(1, m.done / m.total) : 0;
+        return (
+          <li key={i} className={`is-${s.state}${on && !m?.total ? ' is-blind' : ''}`} data-state={s.state} aria-current={on ? 'step' : undefined} title={s.state === 'skipped' ? `${s.label} : sans objet ici` : s.label}>
+            <div className="bar"><i style={on && m?.total ? { width: `${f * 100}%` } : undefined} /></div>
+            <span className="name">{s.state === 'done' && <Check size={11} strokeWidth={2.4} aria-label="fait" />}{s.label}</span>
+            <small className="mono">{on ? `${m ? `${measureText(m)} · ` : ''}${formatElapsed(now - sub!.since)}` : s.state === 'skipped' ? 'sans objet' : '\u00a0'}</small>
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 
 function Lane({ l }: { l: LaneView }) {
@@ -53,7 +73,7 @@ function Lane({ l }: { l: LaneView }) {
     <li className={`pk-lane src-${l.source} is-${l.state}`} data-testid="packages-lane" data-source={l.source} data-state={l.state}>
       <i className="dot" aria-hidden />
       <b>{SOURCE_LABELS[l.source]}</b>
-      <span className="step">{l.step}</span>
+      <span className="step">{laneStep(l)}</span>
       <span className="mono">{l.done} / {l.total}{l.failed > 0 && ` · ${l.failed} en échec`}</span>
       <div className="bar"><i style={{ width: `${pct}%` }} /></div>
     </li>
@@ -90,6 +110,8 @@ export function PackagesShow({ progress: p, problem, fixing, lines, onAnswer, on
   const [open, setOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
   const c = p.current;
+  const now = useNow();
+  const quiet = problem || fixing ? null : quietText(p, now);
   const eta = formatEta(p.etaSec);
   const peak = p.speeds.length ? Math.max(...p.speeds) : 0;
   return (
@@ -102,13 +124,17 @@ export function PackagesShow({ progress: p, problem, fixing, lines, onAnswer, on
           <div className={`pk-now${c ? ` src-${c.source}` : ''}`} data-testid="packages-current">
             <small>{problem ? 'En pause' : c ? c.step : fixing ?? 'Préparation'}</small>
             <motion.b key={problem ? 'question' : c?.name ?? 'rien'} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22 }}>{problem ? 'J’attends ta réponse' : c?.name ?? 'Un instant…'}</motion.b>
-            <span className="mono">{!problem && c?.from && c.to ? `${c.from} → ${c.to}` : '\u00a0'}</span>
+            <span className="mono">
+              {!problem && c?.from ? versionText(c.from, c.to) : '\u00a0'}
+              {quiet && <em className={quiet.stuck ? 'stuck' : ''} data-testid="packages-quiet">{quiet.text}</em>}
+            </span>
           </div>
+          <PackagesSteps sub={problem ? null : p.sub} source={c?.source ?? null} now={now} />
           <div className="pk-tiles">
             <div className="stat">
               <small>{p.download ? 'Téléchargement en cours' : 'Téléchargé'}</small>
               <div className="stat-value"><AnimatedNumber className="b" value={p.download?.doneKB ?? p.downloadedKB} />{p.download?.totalKB ? <span className="sub">sur {formatKB(p.download.totalKB)}</span> : null}</div>
-              <div className="bar"><i className="tone-mem" style={{ width: `${p.download?.totalKB ? Math.min(100, (p.download.doneKB / p.download.totalKB) * 100) : 0}%` }} /></div>
+              {p.download?.totalKB ? <div className="bar"><i className="tone-mem" style={{ width: `${Math.min(100, (p.download.doneKB / p.download.totalKB) * 100)}%` }} /></div> : <span className="sub">depuis le début</span>}
             </div>
             <div className="stat">
               <small>Vitesse</small>
@@ -122,8 +148,8 @@ export function PackagesShow({ progress: p, problem, fixing, lines, onAnswer, on
             </div>
             <div className="stat">
               <small>Temps écoulé</small>
-              <div className="stat-value"><span className="b"><Elapsed since={p.startedAt} /></span></div>
-              <span className="sub">{eta ? `téléchargement fini dans ${eta}` : '\u00a0'}</span>
+              <div className="stat-value"><span className="b">{formatElapsed(now - p.startedAt)}</span></div>
+              <span className="sub">{eta ? `téléchargé dans ${eta}` : '\u00a0'}</span>
             </div>
           </div>
           <ul className="pk-lanes">{p.lanes.map((l) => <Lane key={l.source} l={l} />)}</ul>

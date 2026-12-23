@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, ChevronDown, ChevronRight, Wrench } from 'lucide-react';
 import type { Change, HistoryEntry, HistoryStats, HistoryView } from '../../../core/packages/history';
 import { formatKB } from '../format';
-import { entryCounts, entryTitle, formatDays, formatElapsed, formatWhen, monthLabel } from '../packages';
+import { entryCounts, entryTitle, formatDays, formatElapsed, formatWhen, monthLabel, versionText } from '../packages';
 import { ipcErrorMessage } from '../viewModel';
 
 /** Paquets mis à jour par mois : une seule série, donc une seule couleur et pas de légende. */
@@ -65,10 +65,10 @@ function Stats({ s, now }: { s: HistoryStats; now: number }) {
   );
 }
 
-const Changes = ({ title, list }: { title: string; list: Change[] }) => (list.length === 0 ? null : (
+const Changes = ({ title, list, versions }: { title: string; list: Change[]; versions?: true }) => (list.length === 0 ? null : (
   <>
     <h4>{title}</h4>
-    <ul>{list.map((c, i) => <li key={`${c.name}-${i}`}><span>{c.name}</span><span className="mono">{c.from && c.to ? `${c.from} → ${c.to}` : c.to ?? c.from}</span></li>)}</ul>
+    <ul>{list.map((c, i) => <li key={`${c.name}-${i}`}><span>{c.name}</span><span className="mono">{versions ? versionText(c.from, c.to) : c.to ?? c.from}</span></li>)}</ul>
   </>
 ));
 
@@ -92,7 +92,7 @@ function Entry({ e, forced }: { e: HistoryEntry; forced: boolean }) {
           {e.snapshot && <p>Instantané : <span className="mono">{e.snapshot}</span></p>}
           {e.fixes.length > 0 && <p>Corrigé tout seul : {e.fixes.join(', ').toLowerCase()}</p>}
           {e.failed.map((f, i) => <p key={i} className="pk-why"><b>{f.name}</b> : {f.reason}</p>)}
-          <Changes title="Mis à jour" list={e.updated} />
+          <Changes title="Mis à jour" list={e.updated} versions />
           <Changes title="Installés" list={e.installed} />
           <Changes title="Retirés" list={e.removed} />
         </div>

@@ -81,11 +81,14 @@ async function everything() {
     // l'avancement ne recule jamais
     const seen = [];
     let asked = false;
-    let shotAt = [25, 55, 80];
+    let shotAt = [12, 42, 55, 80, 93];
+    const steps = new Set();
     for (;;) {
       const s = await w.evaluate(() => ({
         p: Number(document.querySelector('.pk-ring')?.getAttribute('aria-valuenow') ?? -1), ask: !!document.querySelector('[data-testid="packages-problem"]'), phase: document.querySelector('[data-testid="packages-page"]').dataset.phase,
+        steps: [...document.querySelectorAll('[data-testid="packages-steps"] li')].map((l) => `${l.dataset.state} ${l.querySelector('.name').textContent}`),
       }));
+      s.steps.forEach((x) => steps.add(x));
       if (s.phase !== 'running') break;
       if (s.p >= 0) seen.push(s.p);
       if (s.p >= shotAt[0]) await t.shot(`3-en-cours-${shotAt.shift()}`);
@@ -99,11 +102,12 @@ async function everything() {
       await w.waitForTimeout(120);
     }
     assert.ok(asked, 'question posée à la fin');
+    for (const x of ['active Téléchargement', 'done Instantané', 'active Installation', 'active Sources', 'active Compilation', 'skipped Compilation', 'active Mise en paquet', 'active GL.default', 'done Platform.Locale']) assert.ok(steps.has(x), `sous-étape « ${x} » : ${[...steps].join(', ')}`);
     assert.deepEqual([...seen].sort((a, b) => a - b), seen, 'avancement monotone');
     assert.ok(new Set(seen).size > 15, `avancement continu : ${[...new Set(seen)]}`);
     await w.waitForSelector('[data-testid="packages-summary"][data-outcome="partial"]');
     const text = await w.textContent('[data-testid="packages-summary"]');
-    for (const re of [/29 éléments mis à jour, 1 en échec/, /noyau a changé/, /sans les tests/, /2026-12-23_10-00-00/, /lib32-pam/]) assert.match(text, re);
+    for (const re of [/29 éléments mis à jour, 1 en échec/, /noyau a changé/, /sans crc32c_intel \(sans danger\)[\s\S]*6 décembre/, /sans les tests/, /2026-12-23_10-00-00/, /lib32-pam/]) assert.match(text, re);
     await phase(w, 'idle');
     await t.shot('5-bilan');
     const boxes = await t.boxes();
