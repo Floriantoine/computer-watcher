@@ -42,7 +42,7 @@ function famDeps(roots: FamilyRoots, o: Partial<CleanDeps> = {}) {
   const asked: { message: string; detail: string }[] = [];
   const d: CleanDeps = {
     roots, confirm: async (s) => (asked.push(s), true), dirUser: () => null, procByName: () => null,
-    statfs: () => ({ availKB: (avail += 1000) }), runRoot: async () => ({ ok: true, cancelled: false }), mountinfo: () => '',
+    statfs: () => ({ availKB: (avail += 1000) }), runRoot: async () => ({}), mountinfo: () => '',
     sizes: { npm: 2048 }, rootUnavailable: () => null, ...o,
   };
   return { d, asked };

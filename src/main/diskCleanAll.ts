@@ -1,13 +1,13 @@
 // Ménage unifié de la page Disque : familles (lot 1) et éléments du lot 2 (node_modules, worktrees, dossiers inconnus de
 // ~/.cache, actions Docker) dans une seule confirmation native. Chaque élément est revérifié avant la confirmation et juste
 // avant d'agir ; un élément absent de la dernière analyse du main est refusé (le renderer n'apporte jamais de chemin).
-import { existsSync, lstatSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { DOCKER_LABELS, DOCKER_TOO_OLD, dockerPruneArgs, type DockerActionView, type DockerView } from '../core/disk/docker';
 import { NothingRemovedError, type CacheDirCandidate, type DiskCleanAllResult, type DiskCleanRequest, type NodeModulesCandidate, type WorktreeCandidate } from '../core/disk/extras';
 import { familyDef, isFamilyId, type FamilyRoots } from '../core/disk/families';
 import type { DiskCleanEvent } from '../core/history/events';
 import { checkCacheDir, removeCacheDir } from './diskCacheDirs';
-import { familyLines, fmtKB, prepareFamilies, runFamilies, statfsPoints, type CleanDeps, type Holder, type PreparedFamilies } from './diskClean';
+import { familyLines, fmtKB, onePerDisk, prepareFamilies, removalReason, runFamilies, statfsPoints, type CleanDeps, type Holder, type PreparedFamilies } from './diskClean';
 import { checkDocker, DOCKER_DETAIL_MISSING, dockerPrune, dockerStatus, type DockerRun } from './diskDocker';
 import { checkNodeModules, checkWorktree, removeNodeModules, removeWorktree } from './diskProjects';
 import type { GitRun } from './gitRun';
@@ -170,20 +170,6 @@ function confirmAll(fam: PreparedFamilies | null, units: readonly CleanUnit[], r
   return { message, detail: lines.join('\n') };
 }
 
-/** Un point de mesure par périphérique. */
-function byDevice(paths: readonly string[]): string[] {
-  const seen = new Map<number, string>();
-  for (const p of paths) {
-    try {
-      const dev = lstatSync(p).dev;
-      if (!seen.has(dev)) seen.set(dev, p);
-    } catch {
-      // absent
-    }
-  }
-  return [...seen.values()];
-}
-
 export async function cleanDisk(req: DiskCleanRequest, d: { fam: CleanDeps; units: CleanUnit[] }): Promise<DiskCleanAllResult> {
   const fam = req.families.length ? await prepareFamilies(req.families, d.fam) : null;
   const refused: DiskCleanAllResult['refused'] = (fam?.refused ?? []).map((x) => ({ id: x.id, label: familyDef(x.id).label, reason: x.reason }));
@@ -198,7 +184,7 @@ export async function cleanDisk(req: DiskCleanRequest, d: { fam: CleanDeps; unit
   d.fam.onPhase?.('confirming');
   if (!(await d.fam.confirm(confirmAll(fam, ok, refused, d.fam.sizes)))) return { freedKB: 0, done: [], refused, notes: [], cancelled: true };
   d.fam.onPhase?.('cleaning');
-  const points = byDevice([...statfsPoints(famOk, d.fam.roots), ...ok.flatMap((u) => (u.statfsPath ? [u.statfsPath] : []))]);
+  const points = onePerDisk([...statfsPoints(famOk, d.fam.roots), ...ok.flatMap((u) => (u.statfsPath ? [u.statfsPath] : []))], d.fam.mountinfo);
   const avail = () => points.map((p) => {
     try {
       return d.fam.statfs(p).availKB;
@@ -225,7 +211,7 @@ export async function cleanDisk(req: DiskCleanRequest, d: { fam: CleanDeps; unit
       done.push(u.id);
       if (note) notes.push({ id: u.id, label: u.label, note });
     } catch (e) {
-      const msg = (e as Error).message;
+      const msg = removalReason(e);
       refused.push({ id: u.id, label: u.label, reason: e instanceof NothingRemovedError ? msg : `${msg} (arrêté ; une partie a pu être supprimée)` });
     }
   }
