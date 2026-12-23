@@ -22,6 +22,7 @@ Né d'un PC gelé dix minutes par 19 Go de swap : vieilles sessions de terminal,
 - **Mini-courbes** de mémoire sur chaque carte et **vue liste** compacte en alternative aux cartes.
 - **Historique en arrière-plan** et onglet **Métriques** (voir plus bas).
 - **Disque** : ce qui remplit le dossier personnel (soleil façon Filelight), caches à libérer en sécurité, alerte quand un disque est presque plein (voir plus bas).
+- **Paquets** (Arch, Manjaro, CachyOS et dérivées) : tout le système à jour en une fois — dépôts, AUR, Flatpak — avec un seul mot de passe, l'avancement réel et la correction automatique des problèmes courants (voir plus bas).
 - **Icône dans la barre des tâches** : un anneau montre la RAM utilisée, sa couleur suit la pression mémoire (normal, orange, rouge). Son menu donne la RAM, le swap, la pression et la charge, et propose « Ouvrir Computer Watcher », « Libérer de la mémoire… » et « Quitter ». Fermer la fenêtre la cache dans la barre au lieu de quitter ; la collecte est alors suspendue, comme fenêtre réduite. Les deux se coupent dans Réglages → Affichage. Sur un bureau sans zone de notification (pas de `StatusNotifierWatcher` sur le bus de session), pas d'icône et fermer la fenêtre quitte l'app.
 - Computer Watcher refuse de tuer lui-même, ses parents (ton terminal) et les processus des autres utilisateurs.
 
@@ -148,6 +149,8 @@ Avec npm 11.10+ (dont npm 12), les scripts d'installation des dépendances sont 
 | `npm run test:recorder` | build, test de performance du service d'enregistrement et test de bout en bout (base, événements, reprise) |
 | `npm run smoke` | build + lancement réel de l'app via Playwright |
 | `npm run dist` | produit l'AppImage et le .deb dans `release/` |
+| `npm run test:packages` | build + page Paquets de bout en bout, mises à jour simulées (`PROC_WATCH_PACKAGES_FAKE`) : avancement, correctifs, question, bilan, historique, annulation, fermeture |
+| `npm run test:packages-session` | session administrateur de la page Paquets avec le vrai pacman dans une racine jetable (`unshare`, sans aucun droit réel ; Arch et réseau nécessaires) |
 | `npm run test:disk-page` | build + page Disque de bout en bout sur un HOME factice (faux caches, faux dépôt git et `node_modules`, Docker et pkexec simulés, confirmation remplacée) |
 | `npm run test:earlyoom-upgrade` | build + « Protection anti-gel à mettre à jour » de bout en bout (earlyoom simulé par `PROC_WATCH_EARLYOOM_FAKE=<dossier>`, ignoré par une app empaquetée : aucun pkexec, `/etc` jamais lu ni écrit ; confirmation remplacée) |
 | `npm run test:update` | build + mises à jour de bout en bout contre un flux local (rien n'est installé) ; le flux de test n'est accepté que depuis les sources, avec l'option `--update-feed-test`, une adresse en boucle locale et un jeton aléatoire en tête du chemin (`http://127.0.0.1:<port>/<jeton ≥ 32 caractères>/`) ; jamais dans une version empaquetée |
@@ -235,6 +238,18 @@ L'onglet **Disque** (après /tmp) montre ce qui remplit le disque et ce qui peut
 - **Alerte « Disque presque plein »** : quand le libre d'un disque surveillé passe sous 10 % de sa taille ou sous 20 Go (le premier atteint ; Réglages → Enregistrement), tenu 60 s ; une seule alerte jusqu'à ce que le libre remonte au-dessus du seuil + 5 %. Le service enregistre l'espace libre à chaque échantillon : petit graphe « Espace libre » dans Métriques.
 
 `npm run test:disk-page` vérifie la page de bout en bout sur un dossier personnel factice sous `~/.cache/pw-disk-page-*` (faux caches, faux dépôt git avec worktrees, faux `node_modules`) ; `PROC_WATCH_DISK_ROOT_FAKE=1` remplace pkexec par un succès simulé et `PROC_WATCH_DISK_DOCKER_FAKE=1` simule Docker (tous deux ignorés par une app empaquetée).
+
+### Paquets
+
+L'onglet **Paquets** met à jour tout le système : dépôts officiels (pacman), AUR (yay, sinon paru) et Flatpak (système et utilisateur). Il est réservé à Arch Linux et à ses dérivées ; la vérification demande le paquet `pacman-contrib` (`checkupdates`) et ne touche jamais aux vraies bases de pacman.
+
+- **Tout mettre à jour**, une section, ou un seul élément. Les dépôts officiels vont ensemble (`pacman -Syu`) ; mettre à jour un seul paquet officiel reste possible, avec un avertissement (mise à jour partielle). Les paquets AUR dont plus rien ne se sert sont décochés.
+- **Un seul mot de passe** : une session administrateur est ouverte une fois (`pkexec` d'un script figé) et sert à toute la mise à jour. Elle n'accepte que des ordres d'une liste fermée, revalidés de son côté ; `sudo` est remplacé pour yay et paru par un relais vers elle. L'app ne voit jamais le mot de passe.
+- **Blocages** : `pacman -Su` est simulé avant de commencer. Si un paquet installé bloque la mise à jour, la page propose de le retirer (jamais un paquet vital) ou de le garder et de le recompiler juste après.
+- **Correction automatique** de ce qui est sans danger : téléchargement coupé, miroirs lents (l'ancienne liste est gardée dans `mirrorlist.computer-watcher.bak`), trousseau de clés périmé, bases abîmées, verrou oublié, cache trop gros, compilation à reprendre, tests d'un paquet AUR en échec, installation Flatpak à réparer. Elle demande avant de retirer un paquet voulu, de remplacer un fichier, de faire confiance à une clé ou de continuer sans instantané.
+- **Avancement réel** : octets mesurés sur le disque, paquets installés, étapes et pourcentages donnés par les outils. « Arrêter » n'interrompt jamais une installation commencée ; si l'app est fermée ou plante, celle-ci va à son terme.
+- **Instantané** avant l'installation : crochet de pacman s'il y en a un (snap-pac, timeshift-autosnap), sinon Snapper ou Timeshift. La restauration se fait avec ces outils.
+- **Historique et statistiques** : lus dans `/var/log/pacman.log`, donc complets dès le premier jour, avec recherche d'un paquet ; les passages de la page y ajoutent Flatpak, échecs et correctifs (`packages/runs.jsonl` dans le dossier de données). Le journal du dernier passage est `packages/derniere-mise-a-jour.log`.
 
 ### Pop-ups et notifications d'alerte
 
