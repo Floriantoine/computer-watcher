@@ -161,7 +161,9 @@ const api = {
     emptyCaches: (ids: TmpCacheId[]): Promise<TmpCachesOutcome> => ipcRenderer.invoke('tmp:emptyCaches', ids),
   },
   disk: {
-    /** Arbre du dossier personnel pour le soleil (gardé 10 min ; `force` : « Actualiser »). */
+    /** Dernier arbre connu, même d'un lancement précédent ; `stale` : `scan` va le refaire ou en relire une partie. */
+    scanKept: (): Promise<{ tree: SunNode; truncated: boolean; at: number; stale: boolean } | null> => ipcRenderer.invoke('disk:scan-kept'),
+    /** Arbre à jour du dossier personnel pour le soleil (gardé 10 min ; `force` : « Actualiser »). */
     scan: (force = false): Promise<{ tree: SunNode; truncated: boolean; at: number }> => ipcRenderer.invoke('disk:scan', force),
     /** Mesure des familles récupérables (relancée si plus de 24 h ou `force`) et raisons de refus déjà connues. */
     families: (force = false): Promise<{

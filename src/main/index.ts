@@ -21,7 +21,7 @@ import { APP_DISPLAY_NAME, APP_NAME } from '../core/appName';
 import { killRequest, planKill, sendSignals } from '../core/kill';
 import { compileProtection } from '../core/protection';
 import { formatAppEvent } from '../core/history/events';
-import { appEventsPath, dataDir, diskFamiliesPath, focusStatePath, forecastSnoozePath, rulesSimulationPath } from '../core/paths';
+import { appEventsPath, dataDir, diskFamiliesPath, diskScanPath, focusStatePath, forecastSnoozePath, rulesSimulationPath } from '../core/paths';
 import { readSimStatsFile } from '../core/rules/simulationFile';
 import { alertIdFromArgv } from '../core/alerts';
 import { ACTIVE_CPU_PERCENT } from '../core/history/queries';
@@ -65,10 +65,10 @@ import { confirmText, createSetAsideStore, createTmpCleaner, tmpCleanEvent, tmpR
 import { sharedScan, topTmpDirs } from './tmpUsage';
 import { isTmpCacheIds, tmpCachesEvent, type TmpCaches } from '../core/tmpCaches';
 import { emptyTmpCaches, measureTmpCaches, type CachesFs } from '../core/tmpCachesClean';
-import { createScanCache, scanHome } from './diskScan';
+import { createScanCache, readScanFile, scanHome, writeScanFile } from './diskScan';
 import { diskRootRunner, runDiskRoot } from './diskRoot';
 import { defaultTrashLocked, realProcByName, staticRefusal, type CleanDeps } from './diskClean';
-import { buildUnits, cleanDisk, diskCleanAllEvent, EMPTY_EXTRAS, type ExtrasState } from './diskCleanAll';
+import { buildUnits, cleanDisk, cleanPaths, diskCleanAllEvent, EMPTY_EXTRAS, type ExtrasState } from './diskCleanAll';
 import { createExtrasCache } from './diskExtrasCache';
 import { findProjectDirs, realProjectRoots, scanNodeModules, scanWorktrees } from './diskProjects';
 import { createGitRun } from './gitRun';
@@ -78,7 +78,6 @@ import { defaultProjectRoots } from '../core/disk/projects';
 import { registerPackagesIpc } from './packagesIpc';
 import { isDiskCleanRequest, requestFromFamilies, type DiskCleanAllResult, type ExtrasView } from '../core/disk/extras';
 import { parseUserDirs } from '../core/disk/protect';
-import { withMoved } from '../core/disk/sunTree';
 import { createMine, mineEvent } from './diskMine';
 import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, withKeep, type FamiliesFile, type FamilyId } from '../core/disk/families';
 import { partitionOf, watchedPartitions } from '../core/disk/partitions';
@@ -828,8 +827,22 @@ ipcMain.handle('tmp:emptyCaches', async (_e, ids: unknown) => {
     tmpCachesBusy = false;
   }
 });
-// Page Disque : parcours du dossier personnel (soleil) dans un processus enfant à basse priorité, gardé 10 min.
-const diskScans = createScanCache({ scan: (o, signal) => scanHome(homedir(), { ...o, signal }) });
+// Page Disque : parcours du dossier personnel (soleil) dans un processus enfant à basse priorité, gardé et corrigé.
+const diskScans = createScanCache({
+  scan: ({ dir, ...o }, signal) => scanHome(dir ?? homedir(), { ...o, signal }),
+  load: () => readScanFile(diskScanPath(data), homedir()),
+  save: (r) => {
+    diskMine.resized();
+    try {
+      mkdirSync(data, { recursive: true, mode: 0o700 });
+      writeScanFile(diskScanPath(data), r);
+    } catch (e) {
+      console.error('disque: parcours non gardé :', e);
+    }
+  },
+});
+/** Dernier arbre connu, montré en attendant `disk:scan`. */
+ipcMain.handle('disk:scan-kept', () => diskScans.kept());
 ipcMain.handle('disk:scan', (e, force: unknown) => {
   if (force === true) diskMine.forget();
   return diskScans.scan((kb) => {
@@ -1041,7 +1054,7 @@ const diskMine = createMine({
     return i === 1 ? 'trash' : i === 2 && q.permanent ? 'delete' : 'cancel';
   },
   removed: (e) => {
-    diskScans.update((t) => withMoved(t, e.path, e.sizeKB, e.to === 'trash' ? join(diskRoots().dataHome, 'Trash', 'files') : undefined));
+    diskScans.moved(e.path, e.sizeKB, e.to === 'trash' ? join(diskRoots().dataHome, 'Trash', 'files') : undefined);
     diskExtras.invalidate();
     if (e.to === 'trash') void measureDiskFamilies();
     try {
@@ -1086,6 +1099,8 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
       roots: diskRoots(), projectRoots: diskProjectRoots().real, mountinfo: diskMountinfo, dirUser, git: diskGit, docker: diskDocker?.run ?? null,
       now: Date.now, days: config.ui.diskInactiveDays, seen: () => history.projectsLastSeen(), historyFrom: () => history.from(),
     });
+    // relevés avant : un dossier absent dès le départ ne fait rien relire
+    const paths = cleanPaths(req, diskRoots()).filter((p) => existsSync(p));
     const r = await cleanDisk(req, { fam, units });
     for (const id of req.families) diskLastRefusals.delete(id);
     for (const x of r.refused) if (isFamilyId(x.id)) diskLastRefusals.set(x.id, x.reason);
@@ -1099,7 +1114,7 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
       }
     }
     if (attempted) {
-      diskScans.clear();
+      diskScans.touched(paths);
       diskMine.forget();
       diskExtras.invalidate();
       if (req.families.length) void measureDiskFamilies();

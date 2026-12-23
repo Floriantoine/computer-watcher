@@ -196,6 +196,26 @@ try {
   await win.locator('[data-testid="disk-sun-center"]').click();
   await win.locator(`[data-testid="disk-sun-arc"][data-path="${join(home, 'Documents')}"]`).waitFor();
 
+  // parcours gardé : une fois l'arbre à l'écran, la page ne doit plus jamais se vider
+  const kept = async (w = win) => {
+    for (let i = 0; i < 150; i++) {
+      const k = await w.evaluate(() => window.procWatch.disk.scanKept());
+      if (k && !k.stale) return k;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error('parcours jamais à jour');
+  };
+  const nodeAt = (n, p) => (n.path === p ? n : n.children.map((c) => nodeAt(c, p)).find(Boolean));
+  const scan0 = await kept();
+  const scanFile = join(data, 'computer-watcher', 'disk-scan.json');
+  assert.equal(lstatSync(scanFile).mode & 0o777, 0o600);
+  await win.evaluate(() => {
+    globalThis.__vide = 0;
+    new MutationObserver(() => {
+      if (document.querySelector('.disk-sun-panel')?.textContent.includes('Parcours du dossier personnel…')) globalThis.__vide++;
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+
   // 4) cocher npm et les navigateurs de test ; « Libérer… »
   await row('npm').locator('input').check();
   await row('test-browsers').locator('input').check();
@@ -234,6 +254,14 @@ try {
   assert.equal(existsSync(join(cache, 'vignettes/a.png')), true);
   assert.deepEqual(readdirSync(join(home, 'Documents/précieux')), ['these.odt']);
   assert.equal(readFileSync(join(home, 'Documents/précieux/these.odt')).length, 2 * 1024 * 1024);
+
+  // soleil après le ménage : seuls les dossiers touchés ont été relus (même heure de parcours), tailles à jour
+  const scan1 = await kept();
+  assert.equal(scan1.at, scan0.at, 'pas de nouveau parcours complet');
+  if (!refusedNow.has('npm')) assert.equal(nodeAt(scan1.tree, join(home, '.npm/_cacache')), undefined, 'npm sorti du soleil');
+  const browsers = [scan0, scan1].map((k) => nodeAt(k.tree, join(cache, 'ms-playwright')).sizeKB);
+  assert.ok(Math.abs(browsers[0] - browsers[1] - 2048) <= 16, `une version retirée : ${browsers}`);
+  assert.ok(scan0.tree.sizeKB - scan1.tree.sizeKB >= 2048 - 16);
 
   // 6) pip (lien vers le précieux) demandé directement au main : refusé, rien supprimé
   const r = await win.evaluate(() => window.procWatch.disk.clean(['pip']));
@@ -375,6 +403,28 @@ try {
   assert.equal((await win.evaluate((p) => window.procWatch.disk.remove(p), join(home, 'Documents/rapport.odt'))).status, 'refused');
   assert.equal(existsSync(join(home, 'Documents/rapport.odt')), true);
   await shot(win, 'disque-retrait');
+  const scan2 = await kept();
+  assert.equal(scan2.at, scan0.at, 'retraits : aucun parcours complet');
+  assert.equal(nodeAt(scan2.tree, photo), undefined);
+  assert.equal(await win.evaluate(() => globalThis.__vide), 0, 'la page ne s’est jamais vidée');
+
+  // 11) app fermée puis rouverte : le dernier arbre est là tout de suite, puis refait une fois
+  await app.evaluate(({ app }) => app.quit()).catch(() => {});
+  await app.close().catch(() => {});
+  fill(join(home, 'Musique/nouveau.flac'), 5 * 1024);
+  app = await electron.launch({ args: ['.'], env });
+  const win2 = await app.firstWindow();
+  await win2.setViewportSize({ width: 1280, height: 900 }).catch(() => {});
+  await win2.waitForSelector('[data-testid="snapshot-ready"]', { timeout: 20000 });
+  const before = await win2.evaluate(() => window.procWatch.disk.scanKept());
+  assert.deepEqual([before.stale, before.at, before.tree.sizeKB], [true, scan2.at, scan2.tree.sizeKB]);
+  await win2.locator('[data-testid="tab-disk"]').click();
+  await win2.locator('[data-testid="disk-sun-arc"]').first().waitFor({ timeout: 30000 });
+  const scan3 = await kept(win2);
+  assert.ok(scan3.at > scan2.at);
+  assert.ok(nodeAt(scan3.tree, join(home, 'Musique')).sizeKB >= 8 * 1024, 'fichier ajouté pendant la fermeture : compté');
+  await win2.waitForFunction(() => /^Parcouru à \d\d:\d\d$/.test(document.querySelector('[data-testid="disk-scan-status"]')?.textContent.trim() ?? ''), null, { timeout: 15000 });
+  await shot(win2, 'disque-reouverture');
 
   console.log('DISK PAGE E2E OK');
 } finally {

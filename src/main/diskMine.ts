@@ -191,15 +191,39 @@ export interface MineDeps {
   now(): number;
 }
 
+/** Âge au-delà duquel un nouveau parcours fait refaire la liste des projets, pas seulement leurs tailles. */
+const PROJECTS_MS = 10 * 60_000;
+
 export function createMine(d: MineDeps) {
   /** Éléments montrés au renderer : seuls ceux-là peuvent être retirés. */
   const shown = new Map<string, { ino: number; dev: number; sizeKB: number }>();
   let projects: ProjectsView | null = null;
+  /** Avance quand la liste des projets est oubliée : une analyse commencée avant n'est pas gardée. */
+  let gen = 0;
+  let pending: { gen: number; promise: Promise<ProjectsView> } | null = null;
   let busy = false;
   const guard = (p: string) => guardOf(p, d.roots());
   const remember = (entries: readonly Entry[], sizes: ReadonlyMap<string, number | null>) => {
     for (const e of entries) if (sizes.has(e.path)) shown.set(e.path, { ino: e.st.ino, dev: e.st.dev, sizeKB: sizes.get(e.path) ?? 0 });
   };
+  /** Liste avec les tailles de l'arbre actuel, du plus gros au plus petit. */
+  const sized = (v: ProjectsView): ProjectsView => {
+    const tree = d.tree();
+    const items = v.items.map((p) => ({ ...p, sizeKB: (tree && findNode(tree, p.path)?.sizeKB) || p.sizeKB }));
+    for (const p of items) {
+      const s = shown.get(p.path);
+      if (s) shown.set(p.path, { ...s, sizeKB: p.sizeKB ?? 0 });
+    }
+    return { ...v, items: items.sort((a, b) => (b.sizeKB ?? 0) - (a.sizeKB ?? 0)) };
+  };
+  async function analyse(g: number): Promise<ProjectsView> {
+    const roots = [...d.projectRoots()];
+    const { items, entries } = await listProjects(roots, { tree: d.tree(), du: d.du, git: d.git, guard });
+    remember(entries, new Map(items.map((i) => [i.path, i.sizeKB])));
+    const view = sized({ at: d.now(), roots, items });
+    if (g === gen) projects = view;
+    return view;
+  }
   const inHome = (v: unknown): v is string => {
     const { home } = d.roots();
     return typeof v === 'string' && (v === home || under(v, home)) && !v.includes('\0') && !v.split('/').some((s) => s === '..' || s === '.');
@@ -246,6 +270,7 @@ export function createMine(d: MineDeps) {
     }
     shown.delete(path);
     // retrait à l'intérieur d'un projet : sa taille et son état changent, la liste est refaite
+    gen++;
     projects = projects && !projects.items.some((p) => under(path, p.path)) ? { ...projects, items: projects.items.filter((p) => p.path !== path) } : null;
     d.removed({ path, sizeKB: item.sizeKB, to: choice === 'trash' ? 'trash' : 'gone' });
     return { status: choice === 'trash' ? 'trashed' : 'deleted', name, sizeKB: item.sizeKB };
@@ -260,13 +285,24 @@ export function createMine(d: MineDeps) {
     },
     async projects(): Promise<ProjectsView> {
       if (projects) return projects;
-      const roots = [...d.projectRoots()];
-      const { items, entries } = await listProjects(roots, { tree: d.tree(), du: d.du, git: d.git, guard });
-      remember(entries, new Map(items.map((i) => [i.path, i.sizeKB])));
-      return (projects = { at: d.now(), roots, items });
+      if (pending?.gen === gen) return pending.promise;
+      const mine = { gen, promise: analyse(gen) };
+      pending = mine;
+      try {
+        return await mine.promise;
+      } finally {
+        if (pending === mine) pending = null;
+      }
+    },
+    /** L'arbre a changé : tailles reprises de lui ; liste trop vieille : refaite à la prochaine demande. */
+    resized() {
+      if (!projects) return;
+      const age = d.now() - projects.at;
+      projects = age >= 0 && age < PROJECTS_MS ? sized(projects) : null;
     },
     /** Actualisation ou ménage : la liste des projets sera refaite. */
     forget() {
+      gen++;
       projects = null;
     },
     async remove(path: unknown): Promise<RemoveResult> {

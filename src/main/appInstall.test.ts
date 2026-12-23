@@ -349,7 +349,7 @@ describe('désinstaller', () => {
   test('anti-gel, page Disque, rappel du lancement dans le budget : fichiers et temporaires retirés, dossiers retirés', async () => {
     const p = await fullInstall();
     const data = ['antigel-state.json', 'antigel-state.json.4242.tmp', 'antigel-fridge-request.json', 'antigel-fridge-request.json.4242.lx3k9a.tmp',
-      'antigel-desk.json', 'disk-families.json', 'disk-measure-request'];
+      'antigel-desk.json', 'disk-families.json', 'disk-scan.json', 'disk-scan.json.4242.tmp', 'disk-measure-request'];
     const config = ['wrap-setup.json', '.wrap-setup.json.4242.0a1b2c3d4e5f.tmp', '.onboarding.json.17.ffffffffffff.tmp'];
     for (const n of data) writeFileSync(join(p.dataDir, n), '{}');
     for (const n of config) writeFileSync(join(p.configDir, n), '{}');

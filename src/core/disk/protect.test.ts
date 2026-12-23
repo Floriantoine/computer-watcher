@@ -50,4 +50,7 @@ it('arbre corrigé après un retrait : tailles des parents, petits éléments, c
   const small = withMoved(tree, `${H}/a/petit`, 4);
   expect([small.sizeKB, small.children[0]!.children[1]!.sizeKB, small.children[1]!.sizeKB]).toEqual([96, 6, 40]);
   expect(nearestNode(tree, `${H}/a/petit/dedans`).path).toBe(`${H}/a`);
+  // corbeille vide, donc sans segment : elle en reçoit un
+  const first = withMoved(n(H, 60, [n(`${H}/a`, 60, [n(`${H}/a/gros`, 50)])]), `${H}/a/gros`, 50, `${H}/.t/files`);
+  expect(first).toMatchObject({ sizeKB: 60, children: [{ sizeKB: 10 }, { name: '.t', sizeKB: 50, children: [{ path: `${H}/.t/files`, sizeKB: 50, children: [] }] }] });
 });

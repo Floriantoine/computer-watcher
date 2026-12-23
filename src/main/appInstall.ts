@@ -233,7 +233,7 @@ const DATA_FILES = [
   'metrics.db', 'metrics.db-wal', 'metrics.db-shm', 'recorder-status.json', 'app-events.jsonl', 'app-events.jsonl.ingest', 'clear-request',
   'forecast-snooze.json', 'rules-simulation.json', 'app-focus.json', 'tmp-set-aside.json',
   // anti-gel (état publié par le service, demandes « frigo », bureau prioritaire) et page Disque
-  'antigel-state.json', 'antigel-fridge-request.json', 'antigel-desk.json', 'disk-families.json', 'disk-measure-request',
+  'antigel-state.json', 'antigel-fridge-request.json', 'antigel-desk.json', 'disk-families.json', 'disk-scan.json', 'disk-measure-request',
 ];
 /** `.updaterId` : identifiant écrit par electron-updater dans le dossier de l'app. */
 const CONFIG_FILES = ['config.json', 'config.json.bak', 'onboarding.json', 'updater.json', 'test-app-update.yml', '.updaterId', 'migration.json', 'wrap-setup.json'];

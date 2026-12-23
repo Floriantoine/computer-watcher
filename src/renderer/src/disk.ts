@@ -63,13 +63,14 @@ export const keepOptions = (m: FamilyMeasure): { value: PkgKeep; text: string }[
   m.keeps ? PKG_KEEPS.map((k) => ({ value: k, text: `${PKG_KEEP_TEXT[k].label} — ${reclaimText(k === 'two' ? m.reclaimKB : m.keeps![k])}` })) : [];
 
 const p2 = (n: number) => String(n).padStart(2, '0');
-/** « mesuré à 09:05 » le jour même, sinon « mesuré le 08/10 à 09:05 ». */
-export function measuredAt(ts: number, now = Date.now()): string {
+/** « à 09:05 » le jour même, sinon « le 08/10 à 09:05 ». */
+export function atText(ts: number, now = Date.now()): string {
   const d = new Date(ts);
   const n = new Date(now);
   const hm = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-  return d.toDateString() === n.toDateString() ? `mesuré à ${hm}` : `mesuré le ${p2(d.getDate())}/${p2(d.getMonth() + 1)} à ${hm}`;
+  return d.toDateString() === n.toDateString() ? `à ${hm}` : `le ${p2(d.getDate())}/${p2(d.getMonth() + 1)} à ${hm}`;
 }
+export const measuredAt = (ts: number, now = Date.now()) => `mesuré ${atText(ts, now)}`;
 
 /** Résultat du ménage : `id` = id de famille ou clé d'élément (`node_modules:<chemin>`…) ; `label` fourni par le main. */
 export interface CleanOutcome {

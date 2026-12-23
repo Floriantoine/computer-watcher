@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, test } from 'vitest';
 import { defaultDu } from '../core/disk/measure';
 import type { RemoveQuestion } from '../core/disk/protect';
+import type { SunNode } from '../core/disk/sunTree';
 import { createMine, mineEvent, type MineDeps } from './diskMine';
 import { createGitRun } from './gitRun';
 import { moveToTrash, trashInfo } from './trash';
@@ -67,6 +68,30 @@ describe('contenu par grosseur', () => {
 const setupDeps = (s: ReturnType<typeof setup>): MineDeps => ({
   roots: () => ({ home: s.home, dataHome: s.dataHome, configHome: s.at('.config'), cacheHome: s.at('.cache'), userDirs: [], own: [] }), projectRoots: () => [], tree: () => null, du: defaultDu,
   git: null, dirUser: () => null, mountinfo: () => '', confirm: async () => 'cancel', removed: () => {}, now: Date.now,
+});
+
+test('projets : une seule analyse partagée, tailles suivies quand l’arbre change, refaite si elle est vieille', async () => {
+  const s = setup();
+  let kb = 500;
+  let t = 0;
+  let runs = 0;
+  const node = (path: string, sizeKB: number, children: SunNode[] = []): SunNode => ({ name: 'x', path, sizeKB, children });
+  const mine = createMine({
+    ...setupDeps(s), now: () => t, projectRoots: () => (runs++, [s.at('Dev')]),
+    tree: () => node(s.home, 9000, [node(s.at('Dev'), 9000, [node(s.at('Dev/seul'), kb), node(s.at('Dev/copie'), 300)])]),
+  });
+  const [a, b] = await Promise.all([mine.projects(), mine.projects()]);
+  expect(a).toBe(b);
+  expect(a.items.map((p) => [p.name, p.sizeKB])).toEqual([['seul', 500], ['copie', 300]]);
+  const once = runs;
+  kb = 100;
+  mine.resized();
+  expect((await mine.projects()).items.map((p) => [p.name, p.sizeKB])).toEqual([['copie', 300], ['seul', 100]]);
+  expect(runs).toBe(once);
+  t = 11 * 60_000;
+  mine.resized();
+  await mine.projects();
+  expect(runs).toBeGreaterThan(once);
 });
 
 describe('retrait', () => {

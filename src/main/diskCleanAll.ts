@@ -2,9 +2,10 @@
 // ~/.cache, actions Docker) dans une seule confirmation native. Chaque élément est revérifié avant la confirmation et juste
 // avant d'agir ; un élément absent de la dernière analyse du main est refusé (le renderer n'apporte jamais de chemin).
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { DOCKER_LABELS, DOCKER_TOO_OLD, dockerPruneArgs, type DockerActionView, type DockerView } from '../core/disk/docker';
 import { NothingRemovedError, type CacheDirCandidate, type DiskCleanAllResult, type DiskCleanRequest, type NodeModulesCandidate, type WorktreeCandidate } from '../core/disk/extras';
-import { familyDef, isFamilyId, type FamilyRoots } from '../core/disk/families';
+import { familyDef, familyPaths, isFamilyId, type FamilyRoots } from '../core/disk/families';
 import type { DiskCleanEvent } from '../core/history/events';
 import { checkCacheDir, removeCacheDir } from './diskCacheDirs';
 import { familyLines, fmtKB, onePerDisk, prepareFamilies, removalReason, runFamilies, statfsPoints, type CleanDeps, type Holder, type PreparedFamilies } from './diskClean';
@@ -150,6 +151,13 @@ export function buildUnits(req: DiskCleanRequest, s: ExtrasState, d: UnitDeps): 
   }
   return units;
 }
+
+/** Dossiers dont un ménage peut changer le contenu : eux seuls sont relus ensuite pour le soleil. */
+export const cleanPaths = (req: DiskCleanRequest, r: FamilyRoots): string[] => [
+  ...req.families.flatMap((id) => familyPaths(id, r)), ...req.nodeModules, ...req.worktrees, ...req.cacheDirs.map((n) => join(r.cacheHome, n)),
+  // Docker sans root ; celui du système n'est pas sous le dossier personnel
+  ...(req.docker.length ? [join(r.dataHome, 'docker')] : []),
+];
 
 async function safeCheck(u: CleanUnit): Promise<string | null> {
   try {

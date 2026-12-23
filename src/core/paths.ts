@@ -38,6 +38,8 @@ export const appEventsPath = (dir: string) => join(dir, 'app-events.jsonl');
 export const clearRequestPath = (dir: string) => join(dir, 'clear-request');
 /** Mesure des familles récupérables de la page Disque (service une fois par jour, ou l'app). */
 export const diskFamiliesPath = (dir: string) => join(dir, 'disk-families.json');
+/** Dernier parcours du dossier personnel (soleil de la page Disque), montré à l'ouverture en attendant le suivant. */
+export const diskScanPath = (dir: string) => join(dir, 'disk-scan.json');
 /** Demande de mesure des familles déposée par l'app, prise par le service à la minute suivante. */
 export const diskMeasureRequestPath = (dir: string) => join(dir, 'disk-measure-request');
 /** « Ignorer 30 min » de la prévision (service et app). */

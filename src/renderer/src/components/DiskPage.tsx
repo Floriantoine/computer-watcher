@@ -4,7 +4,7 @@ import { FAMILIES, familyDef, isFamilyId, withKeep, type FamiliesFile, type Fami
 import type { ExtrasView } from '../../../core/disk/extras';
 import { nearestNode, type SunNode } from '../../../core/disk/sunTree';
 import {
-  badgeText, breadcrumb, cleanRequest, createLatest, emptyExtraSelection, extraCount, extraPaths, extrasTotal, familyNote, familyOfPath, freeButtonLabel, freedToast, highlighted, keepOptions, measuredAt,
+  atText, badgeText, breadcrumb, cleanRequest, createLatest, emptyExtraSelection, extraCount, extraPaths, extrasTotal, familyNote, familyOfPath, freeButtonLabel, freedToast, highlighted, keepOptions, measuredAt,
   pruneExtras, reclaimText, removedToast, selectedTotal, toggleExtra, type CleanPhase, type ExtraKind, type ExtraSelection, type FamilyPaths,
 } from '../disk';
 import { formatKB } from '../format';
@@ -22,12 +22,15 @@ interface Props {
 
 interface Band { mount: string; sizeKB: number; availKB: number; reclaimKB: number }
 interface FamiliesView { file: FamiliesFile | null; refusals: Partial<Record<FamilyId, string>>; lastRefusals: Partial<Record<FamilyId, string>>; paths: FamilyPaths; home: string; measuring: boolean }
-type Scan = { state: 'running'; kb: number } | { state: 'done'; tree: SunNode; truncated: boolean; at: number } | { state: 'error'; message: string };
+/** `done` + `updating` : dernier arbre connu, affiché pendant qu'il est refait ; `failed` : il n'a pas pu l'être. */
+type Scan = { state: 'running' } | { state: 'done'; tree: SunNode; truncated: boolean; at: number; updating: boolean; failed?: string } | { state: 'error'; message: string };
 
-const hm = (ts: number) => {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-};
+/** Ko lus par le parcours en cours ; à part, pour ne pas redessiner toute la page quatre fois par seconde. */
+function ScanProgress() {
+  const [kb, setKb] = useState(0);
+  useEffect(() => window.procWatch.disk.onScanProgress(setKb), []);
+  return <>{formatKB(kb)} lus</>;
+}
 
 /** Bande d'une partition : utilisé / libre, place récupérable des familles qui s'y trouvent. */
 function PartitionBand({ b }: { b: Band }) {
@@ -49,7 +52,7 @@ function PartitionBand({ b }: { b: Band }) {
 }
 
 /**
- * Page Disque : bandes des partitions, soleil du dossier personnel (parcours à l'ouverture, en arrière-plan),
+ * Page Disque : bandes des partitions, soleil du dossier personnel (dernier parcours connu, refait en arrière-plan),
  * familles récupérables à cocher, puis (lot 2) node_modules inactifs, worktrees fusionnés, dossiers inconnus de ~/.cache
  * et Docker. Le renderer n'envoie que des ids et des clés : le main ne supprime que ce que sa dernière analyse a trouvé,
  * fait confirmer une seule fois et revérifie tout.
@@ -58,7 +61,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
   const [bands, setBands] = useState<Band[] | null>(null);
   const [view, setView] = useState<FamiliesView | null>(null);
   const [famError, setFamError] = useState<string | null>(null);
-  const [scan, setScan] = useState<Scan>({ state: 'running', kb: 0 });
+  const [scan, setScan] = useState<Scan>({ state: 'running' });
   const [current, setCurrent] = useState<string | null>(null);
   /** Avance quand le contenu du dossier personnel a pu changer : les listes par grosseur se relisent. */
   const [rev, setRev] = useState(0);
@@ -98,18 +101,31 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
       (e: unknown) => alive.current && setFamError(ipcErrorMessage(e)),
     );
   }, [loadBands]);
+  const scanReq = useRef(createLatest()).current;
   const loadScan = useCallback((force = false) => {
-    if (force) setScan({ state: 'running', kb: 0 });
+    const req = scanReq.next();
+    const live = () => alive.current && scanReq.isLatest(req);
+    const show = (r: { tree: SunNode; truncated: boolean; at: number }, updating: boolean) => {
+      setScan({ state: 'done', tree: r.tree, truncated: r.truncated, at: r.at, updating });
+      setCurrent((c) => c ?? r.tree.path);
+      setRev((n) => n + 1);
+    };
+    let ended = false;
+    if (force) setScan((s) => (s.state === 'done' ? { ...s, updating: true, failed: undefined } : { state: 'running' }));
+    // l'arbre connu d'abord (déjà corrigé après un retrait) : la page ne se vide jamais pendant un parcours
+    else window.procWatch.disk.scanKept().then((r) => live() && !ended && r?.stale && show(r, true), () => {});
     window.procWatch.disk.scan(force).then(
       (r) => {
-        if (!alive.current) return;
-        setScan({ state: 'done', tree: r.tree, truncated: r.truncated, at: r.at });
-        setCurrent((c) => c ?? r.tree.path);
-        setRev((n) => n + 1);
+        ended = true;
+        if (live()) show(r, false);
       },
-      (e: unknown) => alive.current && setScan({ state: 'error', message: ipcErrorMessage(e) }),
+      (e: unknown) => {
+        ended = true;
+        const message = ipcErrorMessage(e);
+        if (live()) setScan((s) => (s.state === 'done' ? { ...s, updating: false, failed: message } : { state: 'error', message }));
+      },
     );
-  }, []);
+  }, [scanReq]);
   const extrasReq = useRef(createLatest()).current;
   const loadExtras = useCallback((force = false) => {
     const req = extrasReq.next();
@@ -132,12 +148,10 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
     );
   }, [extrasReq]);
   useEffect(() => {
-    const off = window.procWatch.disk.onScanProgress((kb) => setScan((s) => (s.state === 'running' ? { state: 'running', kb } : s)));
     loadBands();
     loadFamilies();
     loadScan();
     loadExtras();
-    return off;
   }, [loadBands, loadFamilies, loadScan, loadExtras]);
 
   const measures = useMemo(
@@ -177,9 +191,10 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
         if (r.done.length) {
           setSelected(new Set());
           setExtraSel(emptyExtraSelection());
-          loadScan(true);
           loadExtras(true);
         }
+        // seuls les dossiers du ménage sont relus
+        if (!r.cancelled) loadScan();
         // après un ménage de familles : attendre la nouvelle mesure (celle lancée par le main est partagée)
         loadFamilies(r.done.some(isFamilyId));
       } catch (e) {
@@ -260,6 +275,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
   };
 
   const tree = scan.state === 'done' ? scan.tree : null;
+  const scanning = scan.state === 'running' || (scan.state === 'done' && scan.updating);
   const crumbs = tree && current ? breadcrumb(tree.path, current) : [];
 
   return (
@@ -273,7 +289,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
         <span className="spacer" />
         <button
           data-testid="disk-refresh"
-          disabled={busy || scan.state === 'running'}
+          disabled={busy || scanning}
           title="Reparcourir le dossier personnel et remesurer les familles"
           onClick={() => {
             loadScan(true);
@@ -301,11 +317,9 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
             </nav>
             <span className="spacer" />
             <span className="sub" data-testid="disk-scan-status">
-              {scan.state === 'running'
-                ? `Parcours… ${formatKB(scan.kb)} lus`
-                : scan.state === 'error'
-                  ? `Parcours impossible : ${scan.message}`
-                  : `Parcouru à ${hm(scan.at)}${scan.truncated ? ' (incomplet : trop de fichiers)' : ''}`}
+              {scan.state === 'error' && `Parcours impossible : ${scan.message}`}
+              {scan.state === 'done' && `Parcouru ${atText(scan.at)}${scan.truncated ? ' (incomplet : trop de fichiers)' : ''}${scan.failed ? ` · mise à jour impossible : ${scan.failed}` : ''}`}
+              {scanning && <>{scan.state === 'done' ? ' · mise à jour… ' : 'Parcours… '}<ScanProgress /></>}
             </span>
           </div>
           {tree && current ? (

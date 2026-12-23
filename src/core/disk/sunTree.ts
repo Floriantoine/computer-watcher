@@ -142,9 +142,52 @@ export function withMoved(tree: SunNode, path: string, kb: number, to?: string):
     const children = n.children.filter((c) => c.path !== path).map((c) => (parent && !listed && c.other ? { ...c, sizeKB: Math.max(0, c.sizeKB - kb) } : cut(c)));
     return { ...n, sizeKB: Math.max(0, n.sizeKB - kb), children };
   };
-  const add = (n: SunNode, p: string): SunNode => (on(n, p) ? { ...n, sizeKB: n.sizeKB + kb, children: n.children.map((c) => add(c, p)) } : n);
+  // corbeille encore vide ou trop petite pour avoir son segment : il est créé
+  const add = (n: SunNode, p: string): SunNode => {
+    if (!on(n, p)) return n;
+    const grown = { ...n, sizeKB: n.sizeKB + kb };
+    if (n.path === p) return grown;
+    if (n.children.some((c) => !c.other && on(c, p))) return { ...grown, children: n.children.map((c) => add(c, p)) };
+    const name = p.slice(n.path.length + 1).split('/')[0]!;
+    return { ...grown, children: [...n.children, add({ name, path: join(n.path, name), sizeKB: 0, children: [] }, p)] };
+  };
   const out = cut(tree);
   return to ? add(out, to) : out;
+}
+
+/** Au-delà, un seul parcours complet coûte moins cher que des parcours partiels. */
+const MAX_RESCANS = 8;
+
+/**
+ * Sous-dossiers à relire quand le contenu de `paths` a changé, avec les niveaux à y garder : le nœud le plus proche de
+ * chacun, sans doublon ni emboîtement. Chemins hors de l'arbre ignorés. `null` : il faut tout relire.
+ */
+export function rescanDirs(tree: SunNode, paths: readonly string[], maxDepth: number): { dir: string; depth: number }[] | null {
+  const dirs = [...new Set(paths.filter((p) => p.startsWith(`${tree.path}/`)).map((p) => nearestNode(tree, p).path))];
+  const top = dirs.filter((a) => !dirs.some((b) => a.startsWith(`${b}/`)));
+  if (top.includes(tree.path) || top.length > MAX_RESCANS) return null;
+  return top.map((dir) => ({ dir, depth: Math.max(0, maxDepth - dir.slice(tree.path.length + 1).split('/').length) }));
+}
+
+/** Arbre où `sub`, relu à part, remplace le nœud de même chemin ; les parents suivent la différence de taille. */
+export function graft(tree: SunNode, sub: SunNode): SunNode {
+  const old = findNode(tree, sub.path);
+  if (!old) return tree;
+  const delta = sub.sizeKB - old.sizeKB;
+  const put = (n: SunNode): SunNode => {
+    if (n.path === sub.path) return sub;
+    if (!sub.path.startsWith(`${n.path}/`)) return n;
+    return { ...n, sizeKB: Math.max(0, n.sizeKB + delta), children: n.children.map(put).filter((c) => c.sizeKB > 0) };
+  };
+  return put(tree);
+}
+
+/** Arbre relu d'un fichier : forme vérifiée en entier. */
+export function isSunNode(v: unknown): v is SunNode {
+  if (typeof v !== 'object' || v === null) return false;
+  const n = v as Record<string, unknown>;
+  return typeof n.name === 'string' && typeof n.path === 'string' && typeof n.sizeKB === 'number' && Number.isFinite(n.sizeKB) && n.sizeKB >= 0
+    && (n.other === undefined || n.other === true) && Array.isArray(n.children) && n.children.every(isSunNode);
 }
 
 /** Plafond de nœuds envoyés au renderer (revue : un arbre énorme ne doit pas le figer). */
