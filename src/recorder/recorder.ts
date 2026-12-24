@@ -203,7 +203,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const readOpts = () => ({ wantCwd, cmdlineCache, cwdCache: { entries: cwdEntries, now: now(), maxAgeMs: CWD_MAX_AGE_MS } });
   // Outils Claude détachés : rangés dans Claude (seuls les outils de dev ont leur dossier de travail lu ici, sauf projet protégé).
   const claudeConfigDirs = claudeDirs();
-  const loadedInitial = loadConfig(deps.configDir);
+  const loadedInitial = loadConfig(deps.configDir, { write: false });
+  /** Config illisible ou invalide : dit dans l'état du service (Réglages) et le journal, jamais corrigé ici. */
+  let configWarning = loadedInitial.warning;
+  let dbWarning: string | null = null;
   const initial = loadedInitial.config;
   let cfg: RecorderConfig = initial.recorder;
   let alertsCfg: AlertsConfig = initial.alerts;
@@ -766,7 +769,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
       db = opened.db;
       writer = new HistoryWriter(db);
-      st.warning = opened.warning;
+      dbWarning = opened.warning;
+      st.warning = configWarning ?? dbWarning;
+      if (configWarning) log(configWarning);
       if (opened.warning) log(opened.warning);
       if (opened.recreated) {
         insertEvent(db, now(), 'gap', null, { reason: 'base illisible, recréée', backup: opened.recreated });
@@ -954,8 +959,21 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     },
 
     reloadConfig() {
-      const loaded = loadConfig(deps.configDir);
+      const loaded = loadConfig(deps.configDir, { write: false });
+      if (loaded.warning !== configWarning) {
+        configWarning = loaded.warning;
+        if (configWarning) log(`${configWarning} ; règles et plafond éteints en attendant, autres réglages gardés`);
+        st.warning = configWarning ?? dbWarning;
+        writeStatus();
+      }
       const c = loaded.config;
+      // fichier abîmé (virgule de trop…) : règles et plafond éteints (repli), le reste garde ses dernières valeurs valides,
+      // liste protégée comprise
+      if (loaded.invalid) {
+        rulesCfg = c.rules;
+        antigelCfg = c.antigel;
+        return;
+      }
       cfg = c.recorder;
       alertsCfg = c.alerts;
       if (JSON.stringify(c.classify.overrides) !== JSON.stringify(overrides) || c.classify.detectPorts !== detectPorts) decisions.clear();

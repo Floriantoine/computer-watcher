@@ -1,6 +1,6 @@
 // Règles automatiques dans le service : faux /proc, faux kill (espion), faux notificateur, horloge simulée.
 // Aucun vrai signal : `kill` est un vi.fn().
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -189,5 +189,27 @@ test('historique impossible à écrire (disque plein) : la règle arrête quand 
   expect(s.notify).toHaveBeenCalled();
   expect(s.rec.status().jobErrors?.tick).toBe('tick: database or disk is full');
   expect(s.events()).toEqual([]);
+  s.rec.stop();
+});
+
+test('config.json abîmé pendant que le service tourne : règles éteintes, fichier intact, dit une fois ; réparé : règles rallumées, avertissement retiré', () => {
+  const s = setup({ rules: { enabled: true, list: [vitestRule({ mode: 'active' })] } });
+  const file = join(s.base, 'cfg', 'config.json');
+  const good = readFileSync(file, 'utf8');
+  s.rec.start();
+  writeFileSync(file, `${good},`);
+  s.rec.reloadConfig();
+  s.rec.reloadConfig();
+  expect(readFileSync(file, 'utf8')).toBe(`${good},`);
+  expect(readdirSync(join(s.base, 'cfg'))).toEqual(['config.json']);
+  expect(s.rec.status().warning).toContain('config.json invalide');
+  expect(s.logs.filter((l) => l.includes('config.json invalide'))).toHaveLength(1);
+  s.run(6 * 60_000);
+  expect(s.kill).not.toHaveBeenCalled();
+  writeFileSync(file, good);
+  s.rec.reloadConfig();
+  expect(s.rec.status().warning).toBeNull();
+  s.run(6 * 60_000);
+  expect(s.kill).toHaveBeenCalledWith(700, 'SIGTERM');
   s.rec.stop();
 });
