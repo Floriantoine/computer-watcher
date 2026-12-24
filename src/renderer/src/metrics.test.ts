@@ -107,6 +107,9 @@ test('packages_run : marqueur dans les graphes, pas une alerte', () => {
   const e = { ts: 5, type: 'packages_run', groupKey: null, groupLabel: null, detail: { outcome: 'partial', updated: 29, failed: ['argagg'], removed: [], durationMs: 1 } };
   expect(alertsFrom([e])).toEqual([]);
   expect(eventMarkers([e])[0].label).toBe('Mise à jour du système : 29 éléments, 1 en échec');
+  const k = (added: string[], dropped: string[]) => eventMarkers([{ ...e, detail: { ...e.detail, kernels: { added, dropped } } }])[0].label;
+  expect(k(['linux612'], ['linux618'])).toBe('Noyaux : linux612 installé, linux618 retiré');
+  expect(k([], [])).toBe('Noyaux : changement non abouti');
 });
 
 test('disk_clean : nombre d’éléments (familles, node_modules, worktrees…)', () => {

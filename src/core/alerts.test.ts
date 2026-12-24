@@ -187,3 +187,9 @@ describe('disk_low (disque presque plein)', () => {
     expect(alertMessage({ ...e, detail: {} }).title).toBe('Disque presque plein');
   });
 });
+
+test('updates : alerte connue, notification du bureau par défaut, texte avec les nombres', () => {
+  const e: AlertEvent = { id: 9, ts: 0, type: 'updates', groupKey: null, groupLabel: null, detail: { total: 3, pacman: 2, aur: 1, kernels: ['linux73'] } };
+  expect(DEFAULT_ALERTS.channels.updates).toBe('both');
+  expect(desktopMessage(e)).toEqual({ title: 'Computer Watcher — Mises à jour', body: '3 mises à jour disponibles — Système : 2, dont le noyau linux73 · AUR : 1.' });
+});

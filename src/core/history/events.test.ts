@@ -93,6 +93,9 @@ test('app events : nettoyage de /tmp (tmp_clean), validé', () => {
 test('app events : mise à jour du système (packages_run), validée', () => {
   const e = { ts: 9, type: 'packages_run' as const, groupKey: null, detail: { outcome: 'partial' as const, updated: 29, failed: ['argagg'], removed: ['lib32-audit'], durationMs: 65_000 } };
   expect(parseAppEvents(formatAppEvent(e))).toEqual([e]);
+  const k = { ...e, detail: { ...e.detail, kernels: { added: ['linux612'], dropped: [] } } };
+  expect(parseAppEvents(formatAppEvent(k))).toEqual([k]);
+  expect(parseAppEvents(`${JSON.stringify({ ...e, detail: { ...e.detail, kernels: { added: 'x' } } })}\n`)).toEqual([e]);
   for (const detail of [null, { ...e.detail, outcome: 'x' }, { ...e.detail, updated: 1.5 }, { ...e.detail, failed: [1] }]) expect(parseAppEvents(`${JSON.stringify({ ...e, detail })}\n`)).toEqual([]);
 });
 

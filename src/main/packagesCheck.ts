@@ -8,6 +8,7 @@ import {
   parseInstalled, parsePrinted, parseUpdates, stripAnsi, type PkgInfo, type PrintedPkg,
 } from '../core/packages/parse';
 import { lastError } from '../core/packages/remedies';
+import { updatesDetail, type UpdatesDetail } from '../core/packages/updates';
 import type { AurHelper, Blocker, BlockerSolution, DropPlan, PackagesCheck, PkgSource, PkgUpdate, Preflight, SourceState } from '../core/packages/types';
 
 export interface ToolResult { code: number; stdout: string; stderr: string; timedOut: boolean }
@@ -208,6 +209,12 @@ export async function preflight(d: CheckDeps, dbPath: string, aurUpdates: Readon
     if (!progress) return end(false, [], r.timedOut ? 'pacman n’a pas répondu à temps.' : lastError(text) || 'échec de la simulation');
   }
   return end(false, [], 'trop de dépendances bloquées à la fois.');
+}
+
+/** Ce qui attend, sans simulation ni taille (service d'enregistrement) ; null : vérification incomplète. */
+export async function findUpdates(d: CheckDeps, kernels: ReadonlySet<string>): Promise<UpdatesDetail | null> {
+  const [pacman, aur, flatpak] = await Promise.all([checkPacman(d), checkAur(d), checkFlatpak(d)]);
+  return updatesDetail({ pacman, aur, flatpak }, kernels);
 }
 
 export async function checkPackages(d: CheckDeps): Promise<PackagesCheck> {

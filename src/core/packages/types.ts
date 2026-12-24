@@ -2,6 +2,7 @@
 // renderer ; aucune dépendance à Electron.
 
 import type { HealthReport } from './health';
+import type { KernelReport } from './kernels';
 
 /** Sources, dans l'ordre d'exécution : le système d'abord (l'AUR se compile contre lui), Flatpak en dernier (indépendant). */
 export const PKG_SOURCES = ['pacman', 'aur', 'flatpak'] as const;
@@ -123,6 +124,8 @@ export interface RunSummary {
   /** Instantané pris avant l'installation (nom ou numéro), ou null. */
   snapshot: string | null;
   downloadedKB: number;
+  /** Passage de l'onglet « Noyaux » : ce qui a vraiment changé. */
+  kernels?: { added: string[]; dropped: string[] };
   /** Erreur générale (session refusée…), ou null. */
   message: string | null;
   logPath: string | null;
@@ -170,6 +173,8 @@ export interface PackagesView {
   last: RunSummary | null;
   /** Dernier examen de santé (après chaque vérification). */
   health: HealthReport | null;
+  /** Noyaux installés et offerts (après chaque vérification). */
+  kernels: KernelReport | null;
 }
 
 export interface ConsoleLine { source: PkgSource; text: string }

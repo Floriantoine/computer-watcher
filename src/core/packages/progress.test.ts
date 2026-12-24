@@ -172,3 +172,37 @@ it('jamais 100 % avant la fin, et les .pacnew sont relevés', () => {
   expect(p.view().percent).toBeLessThan(100);
   expect(p.pacnew()).toEqual(['/etc/pacman.conf.pacnew']);
 });
+
+describe('noyaux', () => {
+  const kernels = (add: string[], drop: string[]) => plan({ system: false, official: add.map((n) => u(n)), removeTargets: drop, kernels: { add, drop, names: [] } });
+  it('ajout puis retrait : l’avancement continue pendant le retrait, sans reculer', () => {
+    const p = createProgress(kernels(['linux612', 'linux612-headers'], ['linux618', 'linux618-headers']), 0);
+    const seen: number[] = [];
+    const see = () => (seen.push(p.view().percent), p.view());
+    p.start('pacman');
+    p.phase('download');
+    p.line('pacman', 'Total Download Size:  10.00 MiB', 0);
+    p.bytes(10 * 1024 ** 2, 1000);
+    expect(see().percent).toBe(38);
+    p.phase('install');
+    for (const l of ['Packages (2) linux612-1 linux612-headers-1', ':: Processing package changes...', 'installing linux612...', 'installing linux612-headers...', ':: Running post-transaction hooks...', '(2/2) Updating Grub-Bootmenu']) p.line('pacman', l, 2000);
+    expect(see().percent).toBe(85);
+    p.phase('remove');
+    expect(see().current).toMatchObject({ name: 'Ancien noyau' });
+    p.line('pacman', 'removing linux618...', 3000);
+    const v = see();
+    expect(v.percent).toBeGreaterThan(85);
+    expect(v).toMatchObject({ done: 3, total: 4, current: { name: 'linux618', step: 'Retrait' }, sub: { measure: { done: 1, total: 2, unit: 'n' } } });
+    p.line('pacman', 'removing linux618-headers...', 3100);
+    expect(see().percent).toBeLessThan(100);
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+  });
+  it('retrait seul : une seule étape, aucun téléchargement annoncé', () => {
+    const p = createProgress(kernels([], ['linux618', 'linux618-headers']), 0);
+    p.start('pacman');
+    p.phase('remove');
+    p.line('pacman', 'removing linux618...', 10);
+    expect(p.view()).toMatchObject({ percent: 45, done: 1, total: 2, cancellable: false });
+    expect(p.view().sub!.steps).toEqual([{ label: 'Retrait', state: 'active' }]);
+  });
+});

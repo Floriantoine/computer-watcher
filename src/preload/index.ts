@@ -218,6 +218,8 @@ const api = {
     drop: (ids: string[]): Promise<DropOutcome> => ipcRenderer.invoke('packages:drop', ids),
     /** Répare des problèmes du dernier examen de santé. */
     repair: (ids: string[]): Promise<RepairOutcome> => ipcRenderer.invoke('packages:repair', ids),
+    /** Installe et retire des noyaux (noms du dernier relevé) : une confirmation et un seul mot de passe pour le tout. */
+    kernels: (add: string[], drop: string[]): Promise<ApplyOutcome> => ipcRenderer.invoke('packages:kernels', add, drop),
     /** Arrête ce qui peut l'être sans risque (jamais une installation commencée). */
     cancel: (): Promise<void> => ipcRenderer.invoke('packages:cancel'),
     /** Historique et statistiques, depuis le journal de pacman ; `query` : un paquet dans tout l'historique. */

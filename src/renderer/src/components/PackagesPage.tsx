@@ -8,6 +8,7 @@ import { STALE_MS, SOURCE_HINTS, SOURCE_LABELS, defaultOff, defaultSolutions, fo
 import { ipcErrorMessage } from '../viewModel';
 import { PackagesHealth } from './PackagesHealth';
 import { PackagesHistory } from './PackagesHistory';
+import { PackagesKernels } from './PackagesKernels';
 import { PackagesShow } from './PackagesShow';
 import '../packages.css';
 
@@ -31,6 +32,7 @@ export function PackagesSummary({ s, onClose }: { s: RunSummary; onClose: () => 
         <button onClick={onClose}>Fermer</button>
       </div>
       {s.message && <p className="pk-why">{s.message}</p>}
+      {!!s.kernels?.added.length && <p><RotateCcw size={13} strokeWidth={2} /> Redémarre quand tu peux pour te servir de {s.kernels.added.join(', ')}. D’ici là, rien ne change.</p>}
       {s.reboot && <p><RotateCcw size={13} strokeWidth={2} /> Le noyau a changé : redémarre l’ordinateur quand tu peux.</p>}
       {s.warnings.map((w) => <p key={w.title} className={w.calm ? '' : 'pk-why'} data-testid="packages-warning"><TriangleAlert size={13} strokeWidth={2} /> <b>{w.title}</b>{w.calm && ' (sans danger)'} : {w.detail}</p>)}
       {s.fixes.filter((f) => f.ok).map((f, i) => <p key={i}><Wrench size={13} strokeWidth={2} /> Corrigé tout seul ({SOURCE_LABELS[f.source]}{f.packages.length > 0 && `, ${f.packages.join(', ')}`}) : {f.label.toLowerCase()}</p>)}
@@ -183,7 +185,7 @@ export function PackagesPage({ view, onToast }: Props) {
   const [solutions, setSolutions] = useState<Solutions>(() => (view?.check ? defaultSolutions(view.check) : {}));
   const [query, setQuery] = useState('');
   const [snapshot, setSnapshot] = useState(true);
-  const [tab, setTab] = useState<'updates' | 'health' | 'history'>('updates');
+  const [tab, setTab] = useState<'updates' | 'kernels' | 'health' | 'history'>('updates');
   const [closed, setClosed] = useState<number | null>(null);
   const check = view?.check ?? null;
   const phase = view?.phase ?? 'idle';
@@ -234,6 +236,14 @@ export function PackagesPage({ view, onToast }: Props) {
       (e: unknown) => onToast?.(ipcErrorMessage(e), 'error'),
     );
   };
+  const changeKernels = (add: string[], drop: string[]) => {
+    setProgress(null);
+    setLines([]);
+    window.procWatch.packages.kernels(add, drop).then(
+      (o) => !o.started && o.message && onToast?.(o.message, 'error'),
+      (e: unknown) => onToast?.(ipcErrorMessage(e), 'error'),
+    );
+  };
   const toggle = (id: string) => setOff((s) => {
     const n = new Set(s);
     if (!n.delete(id)) n.add(id);
@@ -265,6 +275,7 @@ export function PackagesPage({ view, onToast }: Props) {
         {!running && (
           <div className="view-toggle pk-tabs" role="tablist">
             <button role="tab" aria-selected={tab === 'updates'} className={tab === 'updates' ? 'active' : ''} onClick={() => setTab('updates')}>Mises à jour</button>
+            <button role="tab" aria-selected={tab === 'kernels'} className={tab === 'kernels' ? 'active' : ''} data-testid="packages-tab-kernels" onClick={() => setTab('kernels')}>Noyaux</button>
             <button role="tab" aria-selected={tab === 'health'} className={tab === 'health' ? 'active' : ''} data-testid="packages-tab-health" onClick={() => setTab('health')}>
               Santé{sick > 0 && <span className="pk-count">{sick}</span>}
             </button>
@@ -282,7 +293,9 @@ export function PackagesPage({ view, onToast }: Props) {
         )}
         {!running && tab === 'history' && <PackagesHistory />}
         {!running && tab === 'health' && <PackagesHealth report={view?.health ?? null} phase={phase} onRepair={repair} />}
-        {!running && tab === 'updates' && last && <PackagesSummary s={last} onClose={() => setClosed(last.at)} />}
+        {!running && tab === 'kernels' && last?.kernels && <PackagesSummary s={last} onClose={() => setClosed(last.at)} />}
+        {!running && tab === 'kernels' && <PackagesKernels report={view?.kernels ?? null} phase={phase} onApply={changeKernels} />}
+        {!running && tab === 'updates' && last && !last.kernels && <PackagesSummary s={last} onClose={() => setClosed(last.at)} />}
         {!running && tab === 'updates' && !check && <div className="chart-empty">{phase === 'checking' || view === null ? 'Vérification des mises à jour…' : 'Aucune vérification pour l’instant.'}</div>}
         {!running && tab === 'updates' && check && (
           <>

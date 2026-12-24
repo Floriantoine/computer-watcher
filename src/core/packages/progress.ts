@@ -49,6 +49,8 @@ export interface ProgressView {
   etaSec: number | null;
   done: number;
   total: number;
+  /** Passage de l'onglet « Noyaux » : des paquets installés ou retirés, rien de mis à jour. */
+  kernels: boolean;
   startedAt: number;
   /** « Annuler » arrêterait vraiment l'étape en cours (jamais pendant l'installation des paquets officiels). */
   cancellable: boolean;
@@ -106,7 +108,10 @@ export function createProgress(plan: Plan, startedAt: number) {
   const lane = (source: PkgSource, items: PkgUpdate[]): Lane => ({
     source, state: 'waiting', total: items.length, done: 0, failed: 0, fraction: 0, step: 'En attente', position: null, names: new Map(items.map((u) => [u.name, u])),
   });
-  const lanes = [lane('pacman', plan.official), lane('aur', plan.aur), lane('flatpak', plan.flatpak)].filter((l) => l.total > 0);
+  // noyaux : ceux qui partent comptent aussi ; l'installation garde alors 85 % de l'avancement
+  const leaving = plan.kernels?.drop ?? [];
+  const share = !leaving.length ? 1 : plan.official.length ? 0.85 : 0;
+  const lanes = [lane('pacman', [...plan.official, ...leaving.map((name): PkgUpdate => ({ id: name, name, label: name, from: null, to: null, sizeKB: null, repo: null }))]), lane('aur', plan.aur), lane('flatpak', plan.flatpak)].filter((l) => l.total > 0);
   const of = (s: PkgSource) => lanes.find((l) => l.source === s);
 
   let percent = 0;
@@ -123,6 +128,7 @@ export function createProgress(plan: Plan, startedAt: number) {
   let removing = false;
   let packages = 0;
   const installed = new Set<string>();
+  const left = new Set<string>();
   // AUR : étape de chaque recette (pkgbase), dans l'ordre de leur première apparition
   const stages = new Map<string, AurStage>();
   let base: string | null = null;
@@ -143,8 +149,8 @@ export function createProgress(plan: Plan, startedAt: number) {
   let pieceAt = startedAt;
   let flat: { doneKB: number; pieceKB: number } | null = null;
   const systemSteps = [
-    ...(plan.snapshot ? ['Instantané'] : []), 'Téléchargement', 'Vérification', ...(plan.hookSnapshot && !plan.snapshot ? ['Instantané'] : []),
-    'Installation', 'Finalisation', ...(plan.removeTargets.length ? ['Retrait'] : []),
+    ...(plan.snapshot ? ['Instantané'] : []), ...(plan.official.length ? ['Téléchargement', 'Vérification'] : []), ...(plan.hookSnapshot && !plan.snapshot ? ['Instantané'] : []),
+    ...(plan.official.length ? ['Installation', 'Finalisation'] : []), ...(plan.removeTargets.length ? ['Retrait'] : []),
   ];
 
   const at = (now: number | undefined) => (clock = Math.max(clock, now ?? clock));
@@ -238,19 +244,29 @@ export function createProgress(plan: Plan, startedAt: number) {
       download = { doneKB: download?.doneKB ?? 0, totalKB: bytes === null ? null : Math.round(bytes / 1024) };
     }
     const gone = removing && line.match(/^removing (\S+?)\.\.\.$/);
-    if (gone) current = { source: 'pacman', name: gone[1]!, from: null, to: null, step: 'Retrait' };
+    if (gone) {
+      left.add(gone[1]!);
+      current = { source: 'pacman', name: gone[1]!, from: null, to: null, step: 'Retrait' };
+      if (leaving.length) {
+        const n = leaving.filter((x) => left.has(x)).length;
+        l.done = Math.min(l.total, [...installed].filter((x) => l.names.has(x)).length + n);
+        l.fraction = Math.max(l.fraction, share + (1 - share) * 0.9 * (n / leaving.length));
+        system('Retrait', { done: n, total: leaving.length, unit: 'n' });
+      }
+    }
     const a = line.match(ACTION);
     if (a && installing) {
       installed.add(a[2]!);
       const u = l.names.get(a[2]!);
       l.done = Math.min(l.total, [...installed].filter((x) => l.names.has(x)).length);
       current = { source: 'pacman', name: a[2]!, from: u?.from ?? null, to: u?.to ?? null, step: ACTION_STEP[a[1]!]! };
-      l.fraction = Math.max(l.fraction, 0.45 + 0.47 * clamp(installed.size / Math.max(packages, installed.size, 1)));
+      l.fraction = Math.max(l.fraction, share * (0.45 + 0.47 * clamp(installed.size / Math.max(packages, installed.size, 1))));
       system('Installation', { done: installed.size, total: Math.max(packages, installed.size), unit: 'n' });
     }
     const h = line.match(/^\(\s*(\d+)\/(\d+)\) (.+?)(?:\.\.\.)?$/);
+    if (h && removing && leaving.length) current = { source: 'pacman', name: h[3]!, from: null, to: null, step: 'Finalisation' };
     if (h && installing && l.step === 'Finalisation') {
-      l.fraction = Math.max(l.fraction, 0.92 + 0.08 * clamp(Number(h[1]) / Math.max(1, Number(h[2]))));
+      l.fraction = Math.max(l.fraction, share * (0.92 + 0.08 * clamp(Number(h[1]) / Math.max(1, Number(h[2])))));
       current = { source: 'pacman', name: h[3]!, from: null, to: null, step: `Finalisation ${h[1]} / ${h[2]}` };
       system('Finalisation', { done: Number(h[1]), total: Number(h[2]), unit: 'n' });
     }
@@ -363,11 +379,11 @@ export function createProgress(plan: Plan, startedAt: number) {
         }
         if (name === 'remove') {
           system('Retrait');
-          current = { source: 'pacman', name: 'Paquets bloquants', from: null, to: null, step: 'Retrait' };
+          current = { source: 'pacman', name: leaving.length ? 'Ancien noyau' : 'Paquets bloquants', from: null, to: null, step: 'Retrait' };
         }
         if (name === 'download') current = { source: 'pacman', name: 'Paquets officiels', from: null, to: null, step: 'Téléchargement' };
-        if (name === 'install') l.fraction = Math.max(l.fraction, 0.45);
-        if (name === 'remove') l.step = 'Retrait des paquets bloquants';
+        if (name === 'install') l.fraction = Math.max(l.fraction, share * 0.45);
+        if (name === 'remove') l.step = leaving.length ? 'Retrait de l’ancien noyau' : 'Retrait des paquets bloquants';
       }
     },
     setCancellable(v: boolean) {
@@ -384,7 +400,7 @@ export function createProgress(plan: Plan, startedAt: number) {
       if (download.totalKB !== null) download.doneKB = Math.min(download.doneKB, download.totalKB);
       measure(download.doneKB, now);
       if (download.totalKB) system('Téléchargement', { done: download.doneKB, total: download.totalKB, unit: 'Ko' });
-      if (download.totalKB) l.fraction = Math.max(l.fraction, 0.45 * clamp(download.doneKB / download.totalKB));
+      if (download.totalKB) l.fraction = Math.max(l.fraction, share * 0.45 * clamp(download.doneKB / download.totalKB));
     },
     line(source: PkgSource, raw: string, now: number) {
       const l = of(source);
@@ -511,6 +527,7 @@ export function createProgress(plan: Plan, startedAt: number) {
         etaSec: left !== null && speedKBs && speedKBs > 1 ? Math.round(left / speedKBs) : null,
         done: lanes.reduce((s, l) => s + l.done, 0),
         total: lanes.reduce((s, l) => s + l.total, 0),
+        kernels: !!plan.kernels,
       };
     },
   };

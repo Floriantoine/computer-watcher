@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { BrowserWindow, IpcMain, MessageBoxOptions } from 'electron';
 import { historyView, type HistoryView, type RunRecord } from '../core/packages/history';
 import { repairConfirmation } from '../core/packages/health';
+import { kernelConfirmation } from '../core/packages/kernels';
 import { parseInstalled } from '../core/packages/parse';
 import { dropConfirmation, planConfirmation } from '../core/packages/plan';
 import { seenBeforeBoot } from '../core/packages/warnings';
@@ -21,6 +22,7 @@ import { createActivity } from './packagesActivity';
 import { checkPackages, dropPlan, findHelper, preflight, realCheckDeps, runTool, toolEnv } from './packagesCheck';
 import { startElevator } from './packagesElevate';
 import { examine } from './packagesHealth';
+import { planKernels, realKernelSystem, scanKernels } from './packagesKernels';
 import { fakeDeps } from './packagesFake';
 import { SESSION_ARGV0, SESSION_SCRIPT, lineSplitter, openSession } from './packagesSession';
 
@@ -78,7 +80,7 @@ const runUser: PackagesDeps['runUser'] = (bin, o) =>
 export function packagesRunEvent(s: RunSummary): PackagesRunEvent {
   return {
     ts: s.at, type: 'packages_run', groupKey: null,
-    detail: { outcome: s.outcome, updated: s.results.reduce((n, r) => n + r.ok.length, 0), failed: s.results.flatMap((r) => r.failed.map((f) => f.name)).slice(0, 200), removed: s.removed.slice(0, 200), durationMs: s.durationMs },
+    detail: { outcome: s.outcome, updated: s.results.reduce((n, r) => n + r.ok.length, 0), failed: s.results.flatMap((r) => r.failed.map((f) => f.name)).slice(0, 200), removed: s.removed.slice(0, 200), durationMs: s.durationMs, ...(s.kernels ? { kernels: s.kernels } : {}) },
   };
 }
 
@@ -131,6 +133,12 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
       const c = repairConfirmation(plan, fmtKB(plan.drop?.packages.reduce((s, p) => s + p.sizeKB, 0) ?? 0));
       return (await o.messageBox({ type: 'question', title: 'Santé du système', message: c.message, detail: c.detail, buttons: ['Annuler', c.confirm], defaultId: 0, cancelId: 0, noLink: true })) === 1;
     },
+    kernels: () => scanKernels(checkDeps, realKernelSystem()),
+    kernelPlan: (report, add, drop) => planKernels(checkDeps, realKernelSystem(), report, add, drop),
+    confirmKernels: async (plan) => {
+      const c = kernelConfirmation(plan, { download: fmtKB(plan.items.reduce((s, u) => s + (u.sizeKB ?? 0), 0)), freed: fmtKB(plan.drop.reduce((s, k) => s + (k.sizeKB ?? 0), 0)) });
+      return (await o.messageBox({ type: 'question', title: 'Noyaux', message: c.message, detail: c.detail, buttons: ['Annuler', c.confirm], defaultId: 0, cancelId: 0, noLink: true })) === 1;
+    },
     openSession: (signal) => openSession(spawnSession, signal),
     elevator: (x) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -177,6 +185,7 @@ export function registerPackagesIpc(o: PackagesIpcDeps): Packages {
   o.ipcMain.handle('packages:run', (_e, req: unknown) => pkgs.run(req));
   o.ipcMain.handle('packages:drop', (_e, ids: unknown) => pkgs.drop(ids));
   o.ipcMain.handle('packages:repair', (_e, ids: unknown) => pkgs.repair(ids));
+  o.ipcMain.handle('packages:kernels', (_e, add: unknown, drop: unknown) => pkgs.changeKernels(add, drop));
   o.ipcMain.handle('packages:answer', (_e, yes: unknown) => pkgs.answer(yes === true));
   o.ipcMain.handle('packages:history', async (_e, query: unknown): Promise<HistoryView> => {
     const text = (p: string) => readFile(p, 'utf8').catch(() => '');

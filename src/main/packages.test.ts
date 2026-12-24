@@ -20,7 +20,7 @@ function setup(x: Partial<PackagesDeps> = {}) {
   let asked: unknown = null;
   const base: PackagesDeps = {
     check: none, simulate: none, installed: none, openSession: none, elevator: none, helper: () => null, runUser: none, flatpak: '/usr/bin/flatpak', mirrorTool: () => null, kernelGone: () => false, activity: () => null, seenBeforeBoot: async () => null,
-    examine: none, confirmRepair: async () => (seen.confirmed++, true), dropPlan: none, confirmDrop: async () => (seen.confirmed++, true), confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
+    kernels: none, kernelPlan: none, confirmKernels: async () => (seen.confirmed++, true), examine: none, confirmRepair: async () => (seen.confirmed++, true), dropPlan: none, confirmDrop: async () => (seen.confirmed++, true), confirm: async () => (seen.confirmed++, true), log: { path: '/journal', open() {}, write() {}, close() {} }, now: Date.now, sleep: async () => {},
     onView: (v) => {
       if (v.fixing) seen.fixing.push(v.fixing);
       // une même question peut être republiée (examen de santé terminé entre-temps)
@@ -101,6 +101,71 @@ describe('santé', () => {
     const { pk } = setup({ examine: async () => { throw new Error('illisible'); } });
     await pk.refresh();
     expect(pk.view()).toMatchObject({ phase: 'idle', health: null });
+  });
+});
+
+describe('noyaux', () => {
+  const ready = async (x: Partial<PackagesDeps> = {}) => {
+    const s = setup(x);
+    await s.pk.refresh();
+    await vi.waitFor(() => expect(s.pk.view().kernels).not.toBeNull());
+    return s;
+  };
+  const trio = (k: string) => [k, `${k}-headers`, `${k}-virtualbox-host-modules`].join(',');
+  it('installer et retirer : une confirmation, un mot de passe, puis le relevé suit', async () => {
+    const { pk, seen, done } = await ready();
+    expect(await pk.changeKernels(['linux612'], ['linux618'])).toEqual({ started: true });
+    const s = await done;
+    expect([seen.confirmed, seen.opened, s.outcome]).toEqual([1, 1, 'done']);
+    expect(s.kernels).toEqual({ added: ['linux612'], dropped: ['linux618'] });
+    expect(s.removed).toEqual(trio('linux618').split(','));
+    await vi.waitFor(() => expect(pk.view().kernels!.installed.map((k) => k.pkg)).toEqual(['linux73', 'linux612']));
+  });
+  it('un seul ordre pour le tout ; retrait seul : aucun téléchargement', async () => {
+    const s = scripted({});
+    const a = await ready({ openSession: s.openSession });
+    await a.pk.changeKernels(['linux612'], ['linux618']);
+    await a.done;
+    const b = await ready({ openSession: s.openSession });
+    await b.pk.changeKernels([], ['linux618']);
+    expect((await b.done).outcome).toBe('done');
+    expect(s.calls).toEqual([`kernels ${trio('linux612')} ${trio('linux618')}`, `kernels - ${trio('linux618')}`]);
+  });
+  it('jamais le noyau en marche, ni un nom inconnu ; refus et simulation impossible : rien de lancé', async () => {
+    const { pk, seen } = await ready();
+    expect(await pk.changeKernels([], ['linux73'])).toEqual({ started: false, message: expect.stringContaining('en marche') });
+    expect(await pk.changeKernels(['absent'], [])).toEqual({ started: false, message: expect.stringContaining('actualise') });
+    await expect(pk.changeKernels([], [])).rejects.toThrow('refusée');
+    await expect(pk.changeKernels('linux612', [])).rejects.toThrow('refusée');
+    expect([seen.confirmed, seen.opened, pk.busy()]).toEqual([0, 0, false]);
+    const no = await ready({ confirmKernels: async () => false });
+    expect(await no.pk.changeKernels(['linux612'], [])).toEqual({ started: false, message: null });
+    const sim = await ready({ kernelPlan: async () => 'pacman refuserait' });
+    expect(await sim.pk.changeKernels(['linux612'], [])).toEqual({ started: false, message: 'pacman refuserait' });
+    expect([no.seen.opened, sim.seen.opened, sim.seen.confirmed, sim.pk.busy()]).toEqual([0, 0, 0, false]);
+  });
+  it('image de démarrage absente : annoncé comme défait, l’ancien noyau gardé, jamais retenté', async () => {
+    const s = scripted({ kernels: [[73, 'error: aucune image de démarrage pour linux612']] });
+    const { pk, done } = await ready({ openSession: s.openSession });
+    await pk.changeKernels(['linux612'], ['linux618']);
+    const r = await done;
+    expect(r).toMatchObject({ outcome: 'failed', kernels: { added: [], dropped: [] }, removed: [] });
+    expect(r.results[0]!.failed).toEqual([{ name: 'linux612', reason: expect.stringMatching(/retiré aussitôt.*comme avant/) }, { name: 'linux618', reason: expect.stringContaining('Gardé') }]);
+    expect(s.calls).toHaveLength(1);
+  });
+  it('retrait seul en échec : jamais annoncé comme fait', async () => {
+    const s = scripted({ kernels: [[66, 'error: le noyau en marche n’a plus ses fichiers']] });
+    const { pk, done } = await ready({ openSession: s.openSession });
+    await pk.changeKernels([], ['linux618']);
+    const r = await done;
+    expect([r.outcome, r.kernels, r.removed]).toEqual(['failed', { added: [], dropped: [] }, []]);
+    expect(r.results[0]!.failed[0]!.reason).toContain('plus ses fichiers');
+  });
+  it('téléchargement coupé : repris d’office', async () => {
+    const s = scripted({ kernels: [[70, 'error: failed retrieving file'], [0, '']] });
+    const { pk, done } = await ready({ openSession: s.openSession });
+    await pk.changeKernels(['linux612'], []);
+    expect(await done).toMatchObject({ outcome: 'done', fixes: [{ label: 'Réessayer', ok: true }] });
   });
 });
 

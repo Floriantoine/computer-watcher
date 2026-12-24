@@ -16,15 +16,17 @@ const CTL = '\u001e';
 export interface SessionBins {
   pacman: string; pacmanConf: string; flatpak: string; paccache: string; inhibit: string; lock: string; run: string;
   cachyosMirrors: string; snapper: string; timeshift: string; manjaroMirrors: string; reflector: string;
+  modules: string; boot: string; efi: string; grubCfg: string; grubMkconfig: string; mkinitcpio: string; presets: string;
 }
 export const REAL_BINS: SessionBins = {
   pacman: '/usr/bin/pacman', pacmanConf: '/usr/bin/pacman-conf', flatpak: '/usr/bin/flatpak', paccache: '/usr/bin/paccache',
   inhibit: '/usr/bin/systemd-inhibit', lock: '/var/lib/pacman/db.lck', run: '/run',
   snapper: '/usr/bin/snapper', timeshift: '/usr/bin/timeshift', cachyosMirrors: '/usr/bin/cachyos-rate-mirrors', manjaroMirrors: '/usr/bin/pacman-mirrors', reflector: '/usr/bin/reflector',
+  modules: '/usr/lib/modules', boot: '/boot', efi: '/efi', grubCfg: '/boot/grub/grub.cfg', grubMkconfig: '/usr/bin/grub-mkconfig', mkinitcpio: '/usr/bin/mkinitcpio', presets: '/etc/mkinitcpio.d',
 };
 
 /** Codes de fin d'un ordre (« end <code> »). */
-export const SESSION_CODES = { ok: 0, refused: 64, locked: 65, unavailable: 66, download: 70, install: 71, remove: 72, cancelled: 75 } as const;
+export const SESSION_CODES = { ok: 0, refused: 64, locked: 65, unavailable: 66, download: 70, install: 71, remove: 72, boot: 73, cancelled: 75 } as const;
 
 /**
  * Script root figé. PATH, locale et umask fixés, environnement vidé pour chaque outil (`env -i`).
@@ -37,6 +39,9 @@ export const SESSION_CODES = { ok: 0, refused: 64, locked: 65, unavailable: 66, 
  * - `reinstall <paquets…>` : paquets officiels dont des fichiers ont disparu, même version, base non rafraîchie ;
  * - `snapshot <timeshift|snapper>` : instantané du système avant l'installation ; `upgrade` et `install` reçoivent en plus <0|1> :
  *   à 1, le crochet d'instantané de pacman est sauté (échec déjà signalé, accord donné) ;
+ * - `kernels <paquets à installer|-> <paquets à retirer|->` : noyaux et leurs modules, base non rafraîchie. Un retrait ne vise que des paquets
+ *   d'un noyau qui n'est pas en marche. Chaque noyau installé doit obtenir son image de démarrage (sinon mkinitcpio est relancé, puis
+ *   l'ajout est défait : 73) ; le menu de GRUB est refait si aucun crochet de pacman ne l'a fait ;
  * - `flatpak <ref>`, `flatpak-repair` ; `keyring`, `refresh-db`, `mirrors`, `clean-cache` : correctifs ; `cancel`, `end`.
  * Verrou de pacman (db.lck) : tenu par un processus → 65, rien n'est lancé ; tenu par personne (reste d'une opération
  * interrompue, vérifié deux fois dans /proc par root) → retiré.
@@ -273,6 +278,89 @@ do_snapshot() {
     *) return 64 ;;
   esac
 }
+# Paquets installés qui ont des fichiers à cet endroit.
+owners() { "$pacman" -Qqo -- "$1" 2>/dev/null; }
+# boot_image <noyau> <version de ses modules> [critères de find…] : son image de démarrage (initramfs, initrd ou image UEFI).
+boot_image() {
+  local k="$1" rel="$2" s="\${2%%-*}"
+  shift 2
+  /usr/bin/find ${b.boot} ${b.efi} -type f -size +1M '(' -name '*.img' -o -name 'initr*' -o -name '*.efi' ')' '(' -path "*$k*" -o -path "*$rel*" -o -name "*-\${s%.*}-*" ')' "$@" -print -quit 2>/dev/null
+}
+# Chaque noyau posé a-t-il reçu son image ? Sinon mkinitcpio est relancé une fois. Emplacement inhabituel (même l'image du noyau
+# en marche n'est pas reconnue) : rien à conclure.
+boot_ready() {
+  local k rel ref
+  rel=$(/usr/bin/uname -r)
+  ref=$(owners "${b.modules}/$rel/vmlinuz")
+  if [[ -z "$ref" || -z "$(boot_image "$ref" "$rel")" ]]; then
+    say "Image de démarrage non vérifiée : emplacement inhabituel."
+    return 0
+  fi
+  for k in "$@"; do
+    rel=$("$pacman" -Qlq -- "$k" 2>/dev/null | /usr/bin/grep -m 1 '/vmlinuz$') || continue
+    rel=\${rel%/vmlinuz}
+    rel=\${rel##*/}
+    [[ -n "$(boot_image "$k" "$rel" -cnewer "$work/kernel")" ]] && continue
+    [[ -x ${b.mkinitcpio} && -f "${b.presets}/$k.preset" ]] && run_tool 0 0 ${b.mkinitcpio} -p "$k"
+    [[ -n "$(boot_image "$k" "$rel" -cnewer "$work/kernel")" ]] && continue
+    say "error: aucune image de démarrage pour $k"
+    return 1
+  done
+}
+# Menu de GRUB : refait si pacman ne vient pas de le faire, et seulement s'il a été écrit par grub-mkconfig.
+boot_menu() {
+  [[ -f ${b.grubCfg} && -x ${b.grubMkconfig} ]] || return 0
+  /usr/bin/grep -q grub-mkconfig ${b.grubCfg} || return 0
+  [[ -n "$(/usr/bin/find ${b.grubCfg} -cnewer "$work/kernel")" ]] && return 0
+  run_tool 0 0 ${b.grubMkconfig} -o ${b.grubCfg} || say "error: le menu de démarrage n'a pas pu être refait"
+  return 0
+}
+do_kernels() {
+  (( $# == 2 )) || return 64
+  local x rc here used free="" add=() drop=() new=()
+  split "$name" "$1" || return 64
+  add=("\${items[@]}")
+  split "$name" "$2" || return 64
+  drop=("\${items[@]}")
+  (( \${#add[@]} + \${#drop[@]} )) || return 64
+  unlocked || return 65
+  if (( \${#drop[@]} )); then
+    here=${b.modules}/$(/usr/bin/uname -r)
+    if [[ -z "$(owners "$here/vmlinuz")" ]]; then
+      say "error: le noyau en marche n'a plus ses fichiers : redémarre avant d'en retirer un autre"
+      return 66
+    fi
+    used=$'\\n'$(owners "$here")$'\\n'
+    for x in ${b.modules}/*/; do [[ "$x" == "$here/" ]] || free+=$'\\n'$(owners "\${x%/}")$'\\n'; done
+    for x in "\${drop[@]}"; do [[ "$used" != *$'\\n'"$x"$'\\n'* && "$free" == *$'\\n'"$x"$'\\n'* ]] || return 64; done
+  fi
+  if (( \${#add[@]} )); then
+    for x in "\${add[@]}"; do "$pacman" -Q -- "$x" > /dev/null 2>&1 || new+=("$x"); done
+    ctl 'phase download'
+    run_tool 1 1 "$pacman" -Sw --noconfirm --color never -- "\${add[@]}"
+    rc=$?
+    (( cancelled )) && return 75
+    (( rc == 0 )) || return 70
+    pending_cancel && return 75
+    ctl 'phase install'
+    : > "$work/kernel"
+    quiet_pacman 71 -S --needed --noconfirm --color never -- "\${add[@]}" || return 71
+    if (( \${#new[@]} )) && ! boot_ready "\${new[@]}"; then
+      say "Installation défaite : le système redevient comme avant."
+      : > "$work/kernel"
+      run_tool 0 0 "$pacman" -R --noconfirm --color never -- "\${new[@]}"
+      boot_menu
+      return 73
+    fi
+    boot_menu
+  fi
+  if (( \${#drop[@]} )); then
+    ctl 'phase remove'
+    : > "$work/kernel"
+    quiet_pacman 72 -R --noconfirm --color never -- "\${drop[@]}" || return 72
+    boot_menu
+  fi
+}
 do_refresh() {
   unlocked || return 65
   quiet_pacman 71 -Syy --noconfirm --color never
@@ -312,6 +400,7 @@ while IFS= read -r line; do
     aur-mark) do_aur_mark "\${args[@]}" ;;
     aur-drop) do_names "$name" -Rsu -- "\${args[@]}" ;;
     reinstall) do_names "$name" -S -- "\${args[@]}" ;;
+    kernels) do_kernels "\${args[@]}" ;;
     flatpak) do_flatpak "\${args[@]}" ;;
     flatpak-repair) run_tool 0 0 "$flatpak" repair --system || (exit 71) ;;
     snapshot) do_snapshot "\${args[@]}" ;;
@@ -331,7 +420,7 @@ exit 0
 export const SESSION_SCRIPT = sessionScript(REAL_BINS);
 
 export type SessionVerb =
-  | 'upgrade' | 'install' | 'reinstall' | 'snapshot' | 'aur-files' | 'aur-deps' | 'aur-mark' | 'aur-drop' | 'flatpak' | 'flatpak-repair' | 'keyring' | 'refresh-db' | 'mirrors' | 'clean-cache';
+  | 'upgrade' | 'install' | 'reinstall' | 'snapshot' | 'aur-files' | 'aur-deps' | 'aur-mark' | 'aur-drop' | 'kernels' | 'flatpak' | 'flatpak-repair' | 'keyring' | 'refresh-db' | 'mirrors' | 'clean-cache';
 export interface SessionHandlers {
   line?: (l: string) => void;
   phase?: (p: string) => void;

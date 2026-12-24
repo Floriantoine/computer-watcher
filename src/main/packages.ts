@@ -5,6 +5,7 @@ import { diagnose, lastError, snapshotProblem } from '../core/packages/remedies'
 import { buildPlan, isIds, isPackagesRequest, needsRoot, planSize, recommended, type Plan } from '../core/packages/plan';
 import { createProgress, type LaneState, type ProgressView } from '../core/packages/progress';
 import { type HealthReport, type RepairOutcome, type RepairPlan } from '../core/packages/health';
+import { pickKernels, type KernelItem, type KernelPlan, type KernelReport } from '../core/packages/kernels';
 import { explainHook, warningKey } from '../core/packages/warnings';
 import type { Activity } from './packagesActivity';
 import { stripAnsi } from '../core/packages/parse';
@@ -28,6 +29,11 @@ export interface PackagesDeps {
   /** Examen de santé, lecture seule ; `updates` : paquets de l'AUR dont une mise à jour attend. */
   examine(updates: ReadonlySet<string>): Promise<HealthReport>;
   confirmRepair(plan: RepairPlan): Promise<boolean>;
+  /** Noyaux installés et offerts, lecture seule. */
+  kernels(): Promise<KernelReport>;
+  /** Simulation d'un changement de noyaux par pacman ; un texte : pourquoi il est impossible. */
+  kernelPlan(report: KernelReport, add: KernelItem[], drop: KernelItem[]): Promise<KernelPlan | string>;
+  confirmKernels(plan: KernelPlan): Promise<boolean>;
   openSession(signal: AbortSignal): Promise<SessionOpening>;
   elevator(o: { helperPid: () => number | null; overwrite: () => readonly string[]; run: (x: ElevatedOrder) => Promise<number | null>; onRefused: (argv: string[]) => void }): Elevator;
   helper(): { name: AurHelper; path: string } | null;
@@ -89,6 +95,7 @@ export function createPackages(d: PackagesDeps) {
   let check: PackagesCheck | null = null;
   let last: RunSummary | null = null;
   let health: HealthReport | null = null;
+  let kernels: KernelReport | null = null;
   let problem: Problem | null = null;
   let fixing: string | null = null;
   let answer: ((yes: boolean) => void) | null = null;
@@ -98,7 +105,7 @@ export function createPackages(d: PackagesDeps) {
   let elevator: Elevator | null = null;
   let progress: ReturnType<typeof createProgress> | null = null;
 
-  const view = (): PackagesView => ({ phase, problem, fixing, check, last, health });
+  const view = (): PackagesView => ({ phase, problem, fixing, check, last, health, kernels });
   const publish = () => d.onView(view());
 
   async function refresh(): Promise<PackagesCheck> {
@@ -113,6 +120,7 @@ export function createPackages(d: PackagesDeps) {
     try {
       check = await checking;
       void inspect();
+      void lookKernels();
       return check;
     } finally {
       checking = null;
@@ -128,6 +136,16 @@ export function createPackages(d: PackagesDeps) {
       publish();
     } catch {
       // outil absent ou illisible : la page reste utilisable
+    }
+  }
+
+  /** Relevé des noyaux ; un échec garde le précédent. */
+  async function lookKernels(): Promise<void> {
+    try {
+      kernels = await d.kernels();
+      publish();
+    } catch {
+      // pacman illisible : la page reste utilisable
     }
   }
 
@@ -289,16 +307,25 @@ export function createPackages(d: PackagesDeps) {
         const out = capture();
         const on = { line: (l: string) => out.add('pacman', l), phase: (x: string) => p.phase(x, d.now()), bytes: (x: number) => p.bytes(x, d.now()) };
         const join = (a: readonly string[]) => (a.length ? a.join(',') : '-');
-        const code = await patient(() => (plan.system
+        const code = await patient(() => (plan.kernels ? session!.run('kernels', [join(plan.kernels.add), join(plan.kernels.drop)], on) : plan.system
           ? session!.run('upgrade', [join(plan.assume), join(plan.removeTargets), join(opt.overwrite), opt.replace ? '1' : '0', opt.noHook ? '1' : '0'], on)
           : session!.run('install', [join(opt.overwrite), opt.replace ? '1' : '0', opt.noHook ? '1' : '0', ...names], on)));
         if (code === 0 || code === SESSION_CODES.remove) {
           if (code === 0) for (const x of plan.removed) removed.add(x);
-          finish('pacman', { ok: names, failed: code === 0 ? [] : plan.removeTargets.map((name) => ({ name, reason: `Mis à jour, mais le retrait a échoué : ${lastError(out.text())}` })), skipped: null });
+          finish('pacman', { ok: names, failed: code === 0 ? [] : plan.removeTargets.map((name) => ({ name, reason: `${plan.kernels ? 'Toujours installé' : 'Mis à jour, mais le retrait a échoué'} : ${lastError(out.text())}` })), skipped: null });
           return true;
         }
         const now = await d.installed();
         const ok = names.filter((x) => now.get(x) !== before.get(x));
+        const kept = plan.kernels?.drop.filter((x) => now.has(x)) ?? [];
+        if (code === SESSION_CODES.boot) {
+          const why = ok.length
+            ? 'Son image de démarrage n’a pas pu être créée, et il n’a pas pu être retiré : ne démarre pas dessus.'
+            : 'Son image de démarrage n’a pas pu être créée : il a été retiré aussitôt. Ton noyau actuel démarre comme avant.';
+          const failed = plan.kernels!.names.map((name) => ({ name, reason: kept.includes(name) ? 'Gardé, puisque le nouveau noyau n’est pas prêt.' : why }));
+          finish('pacman', { ok: [], failed, skipped: null });
+          return false;
+        }
         if (code === SESSION_CODES.cancelled || signal.aborted) {
           finish('pacman', { ok, failed: [], skipped: 'Annulé' }, 'cancelled');
           return false;
@@ -321,7 +348,7 @@ export function createPackages(d: PackagesDeps) {
         }
         if (again) continue;
         if (signal.aborted) finish('pacman', { ok, failed: [], skipped: 'Annulé' }, 'cancelled');
-        else finish('pacman', { ok, failed: names.filter((x) => !ok.includes(x)).map((name) => ({ name, reason })), skipped: null });
+        else finish('pacman', { ok, failed: [...names.filter((x) => !ok.includes(x)), ...kept].map((name) => ({ name, reason })), skipped: null });
         return false;
       }
     }
@@ -482,7 +509,7 @@ export function createPackages(d: PackagesDeps) {
 
     const skip = (source: PkgSource, why: string) => finish(source, { ok: [], failed: [], skipped: why }, signal.aborted ? 'cancelled' : 'skipped');
     try {
-      const system = plan.official.length ? await runPacman() : true;
+      const system = plan.official.length || plan.kernels ? await runPacman() : true;
       if (plan.aur.length) {
         if (signal.aborted) skip('aur', 'Annulé');
         else if (!system) skip('aur', 'La mise à jour du système n’a pas abouti : compiler contre un système à moitié à jour casserait des paquets.');
@@ -509,7 +536,9 @@ export function createPackages(d: PackagesDeps) {
     p.end();
     const okCount = results.reduce((s, r) => s + r.ok.length, 0);
     const bad = message !== null || results.some((r) => r.failed.length || (r.skipped !== null && r.skipped !== 'Annulé'));
+    const did = new Set(results.flatMap((r) => r.ok));
     last = {
+      ...(plan.kernels ? { kernels: { added: plan.kernels.names.filter((n) => did.has(n)), dropped: plan.kernels.names.filter((n) => removed.has(n)) } } : {}),
       at: d.now(), durationMs: d.now() - startedAt, outcome: signal.aborted ? 'cancelled' : bad ? (okCount ? 'partial' : 'failed') : 'done',
       results, removed: [...removed], fixes, reboot: d.kernelGone(), warnings, pacnew: p.pacnew(), snapshot: snapshot ?? p.snapshot(), downloadedKB: p.downloadedKB(), message, logPath: d.log.path,
     };
@@ -526,13 +555,38 @@ export function createPackages(d: PackagesDeps) {
 
   async function run(req: unknown): Promise<ApplyOutcome> {
     if (!isPackagesRequest(req)) throw new Error('Demande refusée');
-    if (phase !== 'idle') return { started: false, message: phase === 'checking' ? 'Vérification en cours : réessaie dans un instant.' : 'Une mise à jour est déjà en cours.' };
+    if (phase !== 'idle') return occupied();
     if (!check) return { started: false, message: 'Lance d’abord une vérification.' };
     const built = buildPlan(req, check);
     if (!built.ok) return { started: false, message: built.error };
     const { plan } = built;
     if (!planSize(plan)) return { started: false, message: 'Rien à mettre à jour.' };
+    return launch(async () => ((await d.confirm(plan)) ? plan : null));
+  }
+
+  /** Noyaux à installer et à retirer, d'après le dernier relevé : simulés, confirmés, puis un seul mot de passe pour le tout. */
+  async function changeKernels(add: unknown, drop: unknown): Promise<ApplyOutcome> {
+    if (!isIds(add) || !isIds(drop) || !(add.length + drop.length)) throw new Error('Demande refusée');
+    if (phase !== 'idle') return occupied();
+    const picked = pickKernels(kernels, add, drop);
+    if (typeof picked === 'string') return { started: false, message: picked };
+    return launch(async () => {
+      const k = await d.kernelPlan(kernels!, picked.add, picked.drop);
+      if (typeof k === 'string') return k;
+      if (!(await d.confirmKernels(k))) return null;
+      const gone = k.drop.flatMap((x) => x.packages);
+      return {
+        system: false, official: k.items, aur: [], flatpak: [], assume: [], removeTargets: gone, removed: [...gone], replace: false, snapshot: null, hookSnapshot: null,
+        kernels: { add: k.add.flatMap((x) => x.packages), drop: gone, names: [...k.add, ...k.drop].map((x) => x.pkg) },
+      };
+    });
+  }
+  const occupied = (): ApplyOutcome => ({ started: false, message: phase === 'checking' ? 'Vérification en cours : réessaie dans un instant.' : 'Une mise à jour est déjà en cours.' });
+
+  /** `prepare` : plan confirmé, null (refusé) ou raison d'un refus ; puis une seule authentification, et le déroulé. */
+  async function launch(prepare: () => Promise<Plan | string | null>): Promise<ApplyOutcome> {
     const helper = d.helper();
+    let plan: Plan;
     phase = 'auth';
     publish();
     const stop = (m: string | null): ApplyOutcome => {
@@ -542,7 +596,9 @@ export function createPackages(d: PackagesDeps) {
       return { started: false, message: m };
     };
     try {
-      if (!(await d.confirm(plan))) return stop(null);
+      const ready = await prepare();
+      if (ready === null || typeof ready === 'string') return stop(ready);
+      plan = ready;
       abort = new AbortController();
       if (needsRoot(plan)) {
         const o = await d.openSession(abort.signal);
@@ -648,6 +704,7 @@ export function createPackages(d: PackagesDeps) {
     view,
     drop,
     repair,
+    changeKernels,
     progress: () => progress?.view() ?? null,
     busy: () => phase === 'auth' || phase === 'running' || phase === 'removing' || phase === 'repairing',
     refresh,

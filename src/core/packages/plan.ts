@@ -40,6 +40,8 @@ export interface Plan {
   snapshot: SnapshotTool | null;
   /** Un crochet de pacman en prendra un. */
   hookSnapshot: SnapshotTool | null;
+  /** Onglet « Noyaux » : paquets installés et retirés d'un seul ordre ; `names` : les noyaux eux-mêmes, pour le bilan. */
+  kernels?: { add: string[]; drop: string[]; names: string[] };
 }
 
 /** Demande + dernière vérification → plan ; un identifiant inconnu ou un blocage sans solution est refusé. */
@@ -94,7 +96,7 @@ export function buildPlan(req: PackagesRequest, check: PackagesCheck): { ok: tru
 }
 
 /** Une session administrateur est-elle nécessaire ? (Flatpak de l'utilisateur : non.) */
-export const needsRoot = (p: Plan) => p.official.length > 0 || p.aur.length > 0 || p.flatpak.some((u) => u.installation === 'system');
+export const needsRoot = (p: Plan) => !!p.kernels || p.official.length > 0 || p.aur.length > 0 || p.flatpak.some((u) => u.installation === 'system');
 export const planSize = (p: Plan) => p.official.length + p.aur.length + p.flatpak.length;
 
 const list = (names: string[], max = 6) => `${names.slice(0, max).join(', ')}${names.length > max ? ` et ${names.length - max} autre${names.length - max > 1 ? 's' : ''}` : ''}`;

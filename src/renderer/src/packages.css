@@ -69,6 +69,11 @@
 .pk-one { padding: 4px; justify-content: center; background: none; border-color: transparent; color: var(--muted); }
 .pk-tag { flex: none; font-style: normal; font-size: 10px; padding: 0 7px; border-radius: 99px; color: var(--label); background: var(--surface-3); border: 1px solid var(--border-2); }
 .pk-tag.warn { color: var(--amber); border-color: rgba(255, 181, 71, 0.3); }
+.pk-tag.on { color: var(--success); border-color: var(--success-border); }
+.pk-kernels b { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.pk-kernels .mono { font-weight: 400; color: var(--text-2); }
+.pk-miss { color: var(--amber); }
+.pk-hero-n svg.lucide-cpu { color: var(--accent); }
 .pk-more { margin-top: 8px; }
 
 /* ---------- Mise à jour en cours ---------- */

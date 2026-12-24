@@ -142,7 +142,7 @@ export function PackagesShow({ progress: p, problem, fixing, lines, onAnswer, on
               <Sparkline values={p.speeds} tone="mem" height={22} />
             </div>
             <div className="stat">
-              <small>Mis à jour</small>
+              <small>{p.kernels ? 'Paquets' : 'Mis à jour'}</small>
               <div className="stat-value"><AnimatedNumber className="b" value={p.done} format={String} /><span className="sub">sur {p.total}</span></div>
               <div className="bar"><i className="tone-psi" style={{ width: `${(p.done / Math.max(1, p.total)) * 100}%` }} /></div>
             </div>

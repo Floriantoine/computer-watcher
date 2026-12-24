@@ -3,12 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { HistoryEntry } from '../../../core/packages/history';
 import type { RunSummary } from '../../../core/packages/types';
-import { fakeCheck } from '../../../main/packagesFake';
+import { fakeCheck, fakeKernels } from '../../../main/packagesFake';
 import { badgeCount, defaultOff, defaultSolutions, entryCounts, entryTitle, formatDays, formatElapsed, heroText, laneStep, measureText, monthLabel, quietText, requestFor, requestForOne, selection, snapshotText, summaryTitle, undecided, versionText } from '../packages';
 import { MonthBars } from './PackagesHistory';
 import { PackagesPage, PackagesSummary } from './PackagesPage';
 import { configItems, depsItems, libsItems } from '../../../core/packages/health';
 import { PackagesHealth } from './PackagesHealth';
+import { PackagesKernels } from './PackagesKernels';
 import { PackagesSteps } from './PackagesShow';
 import { NAV_TABS } from './TopNav';
 
@@ -36,7 +37,7 @@ describe('demandes', () => {
 describe('page', () => {
   it('cinquième onglet', () => expect(NAV_TABS[4].id).toBe('packages'));
   it('accueil : bouton unique, blocage, trois sections', () => {
-    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check, last: null, health: null } }));
+    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check, last: null, health: null, kernels: null } }));
     for (const t of ['Tout mettre à jour', 'un seul mot de passe', 'lib32-audit', 'Instantané'.toLowerCase(), 'data-source="pacman"', 'data-source="aur"', 'data-source="flatpak"']) expect(html).toContain(t);
   });
   it('seulement des paquets inutilisés : « à jour », et un bouton pour tout cocher plutôt qu’un bouton mort', () => {
@@ -45,7 +46,7 @@ describe('page', () => {
     });
     const unused = only((u) => !!u.orphan);
     expect(heroText(unused, 0)).toMatchObject({ title: 'Tout ce qui te sert est à jour', done: true });
-    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check: unused, last: null, health: null } }));
+    const html = renderToStaticMarkup(createElement(PackagesPage, { view: { phase: 'idle', problem: null, fixing: null, check: unused, last: null, health: null, kernels: null } }));
     expect(html).toContain('data-testid="packages-pick-all"');
     expect(html).toMatch(/data-testid="packages-unused"[\s\S]*gcc14-libs est inutilisé[\s\S]*plus aucun paquet ne s’en sert[\s\S]*data-testid="packages-drop"/);
     expect(html.match(/aria-label="Retirer /g)).toHaveLength(1);
@@ -53,6 +54,28 @@ describe('page', () => {
     expect(heroText(unused, 1)).toEqual({ title: 'mise à jour prête', hint: null, done: false });
     expect(heroText(check, 0)).toMatchObject({ title: 'Rien de coché', done: false });
     expect(heroText(only(() => false), 0).title).toBe('Tout est à jour');
+  });
+  it('noyaux : celui en marche sans case, rien de coché d’office, module absent signalé, secours expliqué', () => {
+    const html = (installed: string[]) => renderToStaticMarkup(createElement(PackagesKernels, { report: fakeKernels(installed, 1), phase: 'idle', onApply: () => {} }));
+    const two = html(['linux73', 'linux618']);
+    expect(two).toMatch(/linux73 7\.3\.9-1 est en marche[\s\S]*Rien de coché/);
+    const row = (id: string) => two.match(new RegExp(`<li[^>]*data-id="${id}"[\\s\\S]*?</li>`))![0];
+    expect(row('linux73')).not.toContain('checkbox');
+    expect(row('linux618')).toMatch(/longue durée[\s\S]*en-têtes, virtualbox-host-modules[\s\S]*checkbox[\s\S]*Retirer/);
+    expect(row('linux74')).toMatch(/version d’essai[\s\S]*Installer/);
+    expect(row('linux66-rt')).toContain('Pas offert pour ce noyau : virtualbox-host-modules');
+    expect(two).not.toContain('checked');
+    expect(two).toMatch(/Garde toujours un deuxième noyau[\s\S]*Échap/);
+    expect(html(['linux73'])).toContain('Tu n’as qu’un seul noyau');
+    expect(html([])).toContain('Aucun noyau géré par pacman');
+  });
+  it('bilan d’un changement de noyau : ce qui a changé, et quand s’en servir', () => {
+    const s = (kernels: RunSummary['kernels'], outcome: RunSummary['outcome'] = 'done') => summary({ kernels, outcome });
+    expect(summaryTitle(s({ added: ['linux612'], dropped: ['linux618'] }))).toBe('linux612 installé, linux618 retiré');
+    expect(summaryTitle(s({ added: ['linux612'], dropped: [] }, 'partial'))).toBe('linux612 installé, mais tout n’a pas été fait');
+    expect(summaryTitle(s({ added: [], dropped: [] }, 'cancelled'))).toBe('Changement de noyau annulé');
+    expect(summaryTitle(s({ added: [], dropped: [] }, 'failed'))).toContain('n’a pas abouti');
+    expect(renderToStaticMarkup(createElement(PackagesSummary, { s: s({ added: ['linux612'], dropped: [] }), onClose: () => {} }))).toContain('Redémarre quand tu peux pour te servir de linux612');
   });
   it('santé : réparation sûre cochée, retrait jamais, rappel de configuration non compté', () => {
     const html = (items: ReturnType<typeof configItems>) => renderToStaticMarkup(createElement(PackagesHealth, { report: { at: 1, checked: { packages: 1768, foreign: 45, services: true }, skipped: [], items }, phase: 'idle', onRepair: () => {} }));
@@ -105,4 +128,6 @@ it('textes', () => {
   expect([formatElapsed(65_000), formatElapsed(3_725_000), formatDays(0.2), formatDays(1.5), formatDays(17.8), monthLabel('2026-12', true)]).toEqual(['1:05', '1:02:05', 'aujourd’hui', 'hier', 'il y a 17 jours', 'décembre 2026']);
   const e: HistoryEntry = { at: 0, kind: 'other', updated: [], installed: [{ name: 'a', from: null, to: '1' }], removed: [], failed: [], fixes: [], snapshot: null, durationMs: null, outcome: null };
   expect([entryTitle(e), entryCounts(e), entryTitle({ ...e, kind: 'full' })]).toEqual(['Installation', '1 installé', 'Mise à jour complète']);
+  const k: HistoryEntry = { ...e, kind: 'app', outcome: 'done', installed: [{ name: 'linux612', from: null, to: '1' }] };
+  expect([entryTitle(k), entryTitle({ ...k, updated: [{ name: 'vim', from: '1', to: '2' }] })]).toEqual(['Changement de noyau depuis cette page', 'Mise à jour depuis cette page']);
 });

@@ -1,5 +1,5 @@
 // Page Paquets de bout en bout, mises à jour simulées : vérification, blocage, « Tout mettre à jour », progression, correctifs
-// automatiques, question sur une clé, bilan, santé, retrait d'un paquet inutilisé, historique, section, paquet seul, annulation, fermeture pendant une mise à jour.
+// automatiques, question sur une clé, bilan, santé, retrait d'un paquet inutilisé, historique, section, paquet seul, annulation, fermeture pendant une mise à jour, noyaux.
 // Usage : npm run test:packages (une minute environ)
 //
 // Rien de réel n'est touché : PROC_WATCH_PACKAGES_FAKE (hors paquet seulement) remplace pkexec, pacman, yay et flatpak ; HOME et
@@ -198,10 +198,72 @@ async function parts() {
   }
 }
 
+async function kernels() {
+  const t = await open('noyaux', 2);
+  const { w } = t;
+  const row = (id) => `[data-testid="packages-kernel"][data-id="${id}"]`;
+  try {
+    await w.click('[data-testid="packages-tab-kernels"]');
+    await w.waitForSelector('[data-testid="packages-kernels"][data-installed="linux73 linux618"]');
+    await t.shot('8-noyaux');
+    // noyau en marche : aucune case ; rien de coché d'office
+    assert.equal(await w.$(`${row('linux73')} input`), null);
+    assert.ok(await w.isDisabled('[data-testid="packages-kernels-apply"]'));
+    assert.match(await w.innerText(row('linux66-rt')), /Pas offert pour ce noyau : virtualbox-host-modules/);
+    // refus dans la boîte : rien ne démarre
+    await w.click(`${row('linux612')} input`);
+    await w.click(`${row('linux618')} input`);
+    await t.shot('9-noyaux-coches');
+    await t.reply(0);
+    await w.click('[data-testid="packages-kernels-apply"]');
+    await w.waitForFunction(() => document.querySelector('[data-testid="packages-page"]').dataset.phase === 'idle');
+    assert.equal(await w.$('[data-testid="packages-show"]'), null);
+    // un ajout et un retrait : une seule boîte, avancement qui ne recule pas, bilan dans l'onglet
+    await t.reply(1);
+    await w.click('[data-testid="packages-kernels-apply"]');
+    await w.waitForSelector('[data-testid="packages-show"]');
+    const seen = [];
+    const steps = new Set();
+    let shot = false;
+    for (;;) {
+      const s = await w.evaluate(() => ({
+        p: Number(document.querySelector('.pk-ring')?.getAttribute('aria-valuenow') ?? -1), phase: document.querySelector('[data-testid="packages-page"]').dataset.phase,
+        steps: [...document.querySelectorAll('[data-testid="packages-steps"] li')].map((l) => `${l.dataset.state} ${l.querySelector('.name').textContent}`),
+      }));
+      if (s.phase !== 'running') break;
+      s.steps.forEach((x) => steps.add(x));
+      if (s.p >= 0) seen.push(s.p);
+      if (!shot && s.steps.includes('active Retrait')) (shot = true), await t.shot('10-noyaux-en-cours');
+      await w.waitForTimeout(80);
+    }
+    for (const x of ['active Téléchargement', 'active Installation', 'active Finalisation', 'active Retrait']) assert.ok(steps.has(x), `sous-étape « ${x} » : ${[...steps].join(', ')}`);
+    assert.deepEqual([...seen].sort((a, b) => a - b), seen, 'avancement monotone');
+    assert.ok(new Set(seen).size > 8, `avancement continu : ${[...new Set(seen)]}`);
+    await w.waitForSelector('[data-testid="packages-summary"][data-outcome="done"]');
+    assert.match(await w.innerText('[data-testid="packages-summary"]'), /linux612 installé, linux618 retiré[\s\S]*Redémarre quand tu peux pour te servir de linux612/);
+    await w.waitForSelector('[data-testid="packages-kernels"][data-installed="linux73 linux612"]', { timeout: 15_000 });
+    await t.shot('11-noyaux-bilan');
+    const boxes = await t.boxes();
+    assert.equal(boxes.length, 2, 'une boîte par demande');
+    assert.match(boxes[1].message, /2 changements/);
+    assert.match(boxes[1].detail, /linux612-virtualbox-host-modules[\s\S]*linux618-headers[\s\S]*une seule fois/);
+    // le bilan d'un noyau reste dans son onglet
+    await phase(w, 'idle');
+    await w.click('.pk-tabs [role="tab"]:first-child');
+    await w.waitForSelector('[data-testid="packages-hero"]');
+    assert.equal(await w.$('[data-testid="packages-summary"]'), null);
+    assert.deepEqual(t.errors, []);
+  } finally {
+    await t.app.close();
+  }
+}
+
 try {
   const t0 = Date.now();
-  const r = await Promise.allSettled([everything(), parts()]);
-  r.forEach((x, i) => console.log(['tout mettre à jour', 'section, paquet, annulation, fermeture'][i], x.status === 'fulfilled' ? 'OK' : `ÉCHEC\n${x.reason?.stack ?? x.reason}`));
+  const all = { 'tout mettre à jour': everything, 'section, paquet, annulation, fermeture': parts, noyaux: kernels };
+  const names = process.argv[2] ? [process.argv[2]] : Object.keys(all);
+  const r = await Promise.allSettled(names.map((n) => all[n]()));
+  r.forEach((x, i) => console.log(names[i], x.status === 'fulfilled' ? 'OK' : `ÉCHEC\n${x.reason?.stack ?? x.reason}`));
   if (r.some((x) => x.status === 'rejected')) process.exitCode = 1;
   else console.log(`PACKAGES PAGE OK (${Math.round((Date.now() - t0) / 1000)} s)`);
 } finally {

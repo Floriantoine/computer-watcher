@@ -82,6 +82,27 @@ export function parseInfo(stdout: string): PkgInfo[] {
   return out;
 }
 
+/** Un champ de `pacman -Qi` ou `-Si` (LC_ALL=C), par paquet ; présent dans plusieurs dépôts : le premier, celui que pacman prend. */
+export function parseField(stdout: string, field: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const block of stdout.split(/\n\s*\n/)) {
+    const get = (k: string) => block.split('\n').find((l) => l.startsWith(k) && /^\s*:/.test(l.slice(k.length)))?.replace(/^[^:]*:\s*/, '').trim();
+    const [name, value] = [get('Name'), get(field)];
+    if (isPkgName(name) && value !== undefined && !out.has(name)) out.set(name, value);
+  }
+  return out;
+}
+
+/** `pacman -Sl` : « dépôt nom version [installé] » → nom → version, premier dépôt d'abord. */
+export function parseRepoList(stdout: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const l of stdout.split('\n')) {
+    const [, n, v] = l.split(' ');
+    if (n && v && !out.has(n)) out.set(n, v);
+  }
+  return out;
+}
+
 /** `pacman -Q` : nom → version installée. */
 export function parseInstalled(stdout: string): Map<string, string> {
   const out = new Map<string, string>();

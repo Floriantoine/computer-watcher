@@ -42,14 +42,15 @@ export function badgeCount(total: number, loaded: readonly AlertEvent[], dismiss
   return Math.max(0, total - loaded.filter((e) => dismissed.has(e.id)).length);
 }
 
-/** Même réponse (total, ids dans le même ordre) : on garde l'ancienne référence, aucun rendu. */
+/** Même réponse (total, ids dans le même ordre, nombres de l'annonce de mises à jour) : on garde l'ancienne référence, aucun rendu. */
 export function sameUnseen(a: Unseen | undefined, b: Unseen): boolean {
-  return !!a && a.total === b.total && a.alerts.length === b.alerts.length && a.alerts.every((e, i) => e.id === b.alerts[i]!.id);
+  return !!a && a.total === b.total && a.alerts.length === b.alerts.length && a.alerts.every((e, i) => e.id === b.alerts[i]!.id && (e.type !== 'updates' || JSON.stringify(e.detail) === JSON.stringify(b.alerts[i]!.detail)));
 }
 
 export type PopupAction =
   | { kind: 'tmp'; label: string }
   | { kind: 'disk'; label: string }
+  | { kind: 'packages'; label: string }
   | { kind: 'group'; label: string; groupKey: string }
   | { kind: 'instant'; label: string; ts: number }
   | { kind: 'free'; label: string };
@@ -57,6 +58,7 @@ export type PopupAction =
 export function popupAction(e: AlertEvent, groupPresent: (key: string) => boolean): PopupAction {
   if (e.type === 'tmpfs') return { kind: 'tmp', label: 'Voir /tmp' };
   if (e.type === 'disk_low') return { kind: 'disk', label: 'Voir le disque' };
+  if (e.type === 'updates') return { kind: 'packages', label: 'Voir les mises à jour' };
   if (e.type === 'forecast') return { kind: 'free', label: 'Libérer…' };
   if (e.groupKey && groupPresent(e.groupKey)) return { kind: 'group', label: 'Voir le groupe', groupKey: e.groupKey };
   return { kind: 'instant', label: 'Voir l’instant', ts: e.ts };
@@ -75,14 +77,16 @@ export function clickTarget(e: AlertEvent, groupPresent: (key: string) => boolea
   const a = popupAction(e, groupPresent);
   if (a.kind === 'tmp') return { view: 'tmp' };
   if (a.kind === 'disk') return { view: 'disk' };
+  if (a.kind === 'packages') return { view: 'packages' };
   if (a.kind === 'free') return 'free';
   return a.kind === 'group' ? { view: 'detail', groupId: a.groupKey } : { view: 'metrics', at: e.ts };
 }
 
-/** Notification du bureau « Ouvrir » : page /tmp (tmpfs), page Disque (disk_low), « Libérer… » (prévision), sinon Métriques à l'instant de l'alerte. */
+/** Notification du bureau « Ouvrir » : page /tmp (tmpfs), page Disque (disk_low), page Paquets (updates), « Libérer… » (prévision), sinon Métriques à l'instant de l'alerte. */
 export function notificationTarget(e: AlertEvent): Route | 'free' {
   if (e.type === 'forecast') return 'free';
   if (e.type === 'tmpfs') return { view: 'tmp' };
   if (e.type === 'disk_low') return { view: 'disk' };
+  if (e.type === 'updates') return { view: 'packages' };
   return { view: 'metrics', at: e.ts };
 }

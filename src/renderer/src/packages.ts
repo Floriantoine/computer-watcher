@@ -90,6 +90,12 @@ export const formatEta = (sec: number | null) => (sec === null ? null : sec < 60
 export function summaryTitle(s: RunSummary): string {
   const ok = s.results.reduce((n, r) => n + r.ok.length, 0);
   const bad = s.results.reduce((n, r) => n + r.failed.length, 0);
+  if (s.kernels) {
+    const { added, dropped } = s.kernels;
+    const did = [...(added.length ? [`${added.join(', ')} installé${added.length > 1 ? 's' : ''}`] : []), ...(dropped.length ? [`${dropped.join(', ')} retiré${dropped.length > 1 ? 's' : ''}`] : [])].join(', ');
+    if (s.outcome === 'done') return did;
+    return did ? `${did}, mais tout n’a pas été fait` : s.outcome === 'cancelled' ? 'Changement de noyau annulé' : 'Le changement de noyau n’a pas abouti';
+  }
   const done = `${ok} élément${ok > 1 ? 's' : ''} mis à jour`;
   if (s.outcome === 'cancelled') return ok ? `Mise à jour annulée, ${done}` : 'Mise à jour annulée';
   if (s.outcome === 'done') return done;
@@ -105,6 +111,8 @@ export function monthLabel(key: string, long = false): string {
   return new Date(y, m - 1, 1).toLocaleDateString('fr-FR', long ? { month: 'long', year: 'numeric' } : { month: 'short' });
 }
 export function entryTitle(e: HistoryEntry): string {
+  // un passage de l'onglet « Noyaux » ne met rien à jour : il installe ou retire
+  if (e.kind === 'app' && e.outcome === 'done' && !e.updated.length && [...e.installed, ...e.removed].some((c) => /^linux/.test(c.name))) return 'Changement de noyau depuis cette page';
   if (e.kind === 'app') return e.outcome === 'cancelled' ? 'Mise à jour annulée' : e.outcome === 'failed' ? 'Mise à jour en échec' : 'Mise à jour depuis cette page';
   if (e.kind === 'full') return 'Mise à jour complète';
   return e.updated.length ? 'Mise à jour de paquets' : e.installed.length ? 'Installation' : 'Retrait';

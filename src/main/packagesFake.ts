@@ -3,6 +3,7 @@
 // paquet AUR en échec puis recompilé sans eux, clé inconnue (question posée à la fin).
 import type { PackagesCheck, PkgUpdate } from '../core/packages/types';
 import { configItems, depsItems, libsItems, serviceItems } from '../core/packages/health';
+import { kernelNotes, kernelReport, type FoundKernel, type KernelReport } from '../core/packages/kernels';
 import type { PackagesDeps } from './packages';
 import type { RootSession } from './packagesSession';
 
@@ -43,12 +44,27 @@ export function fakeCheck(now: number): PackagesCheck {
   };
 }
 
+const KERNEL_REPO: Record<string, string> = { linux66: '6.6.164-1', 'linux66-rt': '6.6.164_rt86-1', linux612: '6.12.122-1', linux618: '6.18.68-1', linux73: '7.3.9-1', linux74: '7.4.0rc7-1' };
+const kernelSet = (k: string) => [k, `${k}-headers`, `${k}-virtualbox-host-modules`];
+/** Noyaux factices : linux73 en marche ; linux66-rt n'a pas les modules de VirtualBox. */
+export function fakeKernels(installed: readonly string[], now: number): KernelReport {
+  const found = installed.map((k): FoundKernel => ({ release: `${KERNEL_REPO[k]}-MANJARO`, pkg: k, packages: kernelSet(k) }));
+  const every = Object.keys(KERNEL_REPO).flatMap(kernelSet).filter((n) => n !== 'linux66-rt-virtualbox-host-modules');
+  const size = (n: string) => (/headers$/.test(n) ? '38 MiB' : /modules$/.test(n) ? '1 MiB' : '152 MiB');
+  return kernelReport({
+    at: now, release: '7.3.9-1-MANJARO', found, boot: { hidden: true, newest: true },
+    versions: new Map(installed.map((k) => [k, KERNEL_REPO[k]!])), sizes: new Map(every.map((n) => [n, size(n)])), downloads: new Map(every.map((n) => [n, size(n)])),
+    offered: new Map(every.map((n) => [n, KERNEL_REPO[n] ?? '1-1'])), neededBy: new Map(),
+  });
+}
+
 /** Remplace tout ce qui toucherait au système ; `speed` : 1 = une quinzaine de secondes. */
 export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
   const wait = (ms: number) => sleep(ms / speed);
   const versions = new Map<string, string>();
   const base = fakeCheck(0);
   for (const s of Object.values(base.sources)) for (const u of s.updates) versions.set(u.name, u.from ?? '1');
+  for (const n of ['linux73', 'linux618'].flatMap(kernelSet)) versions.set(n, '1-1');
   const all = new Map(Object.values(base.sources).flatMap((s) => s.updates.map((u) => [u.name, u] as const)));
   const done = (n: string) => versions.set(n, all.get(n)?.to ?? '2');
   const left = (c: PackagesCheck): PackagesCheck => {
@@ -58,6 +74,7 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
   };
   let networkCut = true;
   const broken = new Set(['libei', 'khotkeys']);
+  let kernels = ['linux73', 'linux618'];
   let packing: { doneKB: number; totalKB: number } | null = null;
   let cancelled = false;
 
@@ -102,6 +119,40 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
           await wait(90);
         }
         if (verb === 'upgrade' && args[1] !== '-') on.phase?.('remove');
+        return 0;
+      }
+      if (verb === 'kernels') {
+        const [add, drop] = args.map((a) => (a === '-' ? [] : a.split(','))) as [string[], string[]];
+        if (add.length) {
+          on.phase?.('download');
+          for (const l of [`Packages (${add.length}) ${add.join(' ')}`, 'Total Download Size:  191.00 MiB', ':: Retrieving packages...']) on.line?.(l);
+          for (let i = 0; i <= 20; i++) {
+            if (cancelled) return 75;
+            on.bytes?.((191 * 1024 ** 2 * i) / 20);
+            await wait(120);
+          }
+          on.phase?.('install');
+          on.line?.(':: Processing package changes...');
+          for (const n of add) {
+            on.line?.(`installing ${n}...`);
+            versions.set(n, '1-1');
+            await wait(300);
+          }
+          on.line?.(':: Running post-transaction hooks...');
+          for (const [i, h] of ['Updating module dependencies...', 'Updating linux initcpios...', 'Updating Grub-Bootmenu'].entries()) {
+            on.line?.(`(${i + 1}/3) ${h}`);
+            await wait(500);
+          }
+        }
+        if (drop.length) {
+          on.phase?.('remove');
+          for (const n of drop) {
+            on.line?.(`removing ${n}...`);
+            versions.delete(n);
+            await wait(300);
+          }
+        }
+        kernels = [...kernels, ...add.filter((n) => n in KERNEL_REPO)].filter((n) => !drop.includes(n));
         return 0;
       }
       if (verb === 'flatpak') {
@@ -157,6 +208,8 @@ export function fakeDeps(real: PackagesDeps, speed = 1): PackagesDeps {
       };
     },
     dropPlan: async (names) => ({ targets: [...names], packages: [...names, 'libmpc'].map((name, i) => ({ name, sizeKB: 90_000 / (i + 1) })) }),
+    kernels: async () => fakeKernels(kernels, Date.now()),
+    kernelPlan: async (r, add, drop) => ({ add, drop, notes: kernelNotes(r, add, drop), items: add.flatMap((k) => k.packages).map((n) => ({ ...upd(n, 1), from: null, to: '1-1', sizeKB: 65_000 })) }),
     openSession: async () => {
       await wait(700);
       return { ok: true, session: session() };

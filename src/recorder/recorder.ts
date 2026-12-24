@@ -32,9 +32,10 @@ import { MarginBuffer, SNOOZE_MS, alertText, conditionHeld, forecast, stepAlert,
 import { readSnooze, writeSnooze } from '../core/forecast/snooze';
 import { historyBackups, openHistoryDb } from '../core/history/db';
 import {
-  detectGap, insertEvent, lastDiskLowByMount, lastEventTs, lastSampleTs, parseEarlyoom, parseJournalLine, ruleEventsSince, shouldRecordPressure, shouldRecordTmpfs, takeAppEvents,
+  detectGap, insertEvent, lastDiskLowByMount, lastEventTs, lastSampleTs, parseEarlyoom, parseJournalLine, ruleEventsSince, shouldRecordPressure, shouldRecordTmpfs, takeAppEvents, lastSystemRunTs, lastUpdates,
   type TmpfsAlertState,
 } from '../core/history/events';
+import { shouldAnnounce, type UpdatesDetail } from '../core/packages/updates';
 import { historyCovers, queryCulprits, queryInactive } from '../core/history/queries';
 import type { ProcInfo } from '../core/types';
 import type { KillFn } from '../core/kill';
@@ -111,6 +112,8 @@ export interface RecorderDeps {
   antigel?: Omit<AntigelDeps, 'log' | 'monoNow' | 'initialSlices'>;
   /** Anti-gel lot 3 (« mettre au frigo ») : FreezeUnit / ThawUnit et memory.reclaim. Actif seulement avec `antigel`. */
   fridge?: Omit<FridgeDeps, 'log' | 'monoNow'>;
+  /** Mises à jour du système en attente (réseau, sans droit administrateur) ; null : vérification incomplète. Absent : aucune. */
+  findUpdates?: () => Promise<UpdatesDetail | null>;
   /**
    * Caches connus de /tmp (Jest, Node.js…) : mesurés avant la notification tmpfs (bouton « Vider les caches (X) » à partir
    * de 100 Mo vidables), vidés par le service lui-même au clic (rien à lancer, même sous pression). Absent : sans ce bouton.
@@ -180,6 +183,10 @@ const DISK_LOW_MEMORY_MS = 24 * H;
 /** Familles du disque mesurées une fois par jour ; après un échec, nouvel essai au plus tôt 1 h plus tard. */
 const FAMILIES_EVERY_MS = 24 * H;
 const FAMILIES_RETRY_MS = H;
+/** Mises à jour du système : première vérification 10 min après le démarrage (réseau prêt), puis toutes les 6 h ; 1 h après un échec. */
+const UPDATES_FIRST_MS = 10 * M;
+const UPDATES_EVERY_MS = 6 * H;
+const UPDATES_RETRY_MS = H;
 /** Règles : ports en écoute relus au plus toutes les 60 s (classement des instances). */
 const RULE_PORTS_EVERY_MS = 60_000;
 /** Règles : cache des décisions de classement vidé toutes les 60 s (durée du cache de package.json). */
@@ -264,6 +271,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let measuring = false;
   let measureTriedAt: number | null = null;
   const measure = deps.diskMeasure ?? (() => measureFamilies(familyRoots(process.env, homedir())));
+  let updatesAt = now() + UPDATES_FIRST_MS;
+  let lookingForUpdates = false;
   const diskLog = (msg: string) => {
     if (msg === diskError) return;
     diskError = msg;
@@ -325,10 +334,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       // Prévision : « Libérer… » ouvre l'app sur l'alerte (kill groupé pré-rempli, rien sans confirmation) ; « Ignorer 30 min ».
       const actions = e.type === 'forecast'
         ? [...(launch ? [{ id: 'free', label: 'Libérer…' }] : []), { id: 'snooze', label: 'Ignorer 30 min' }]
-        : launch ? [{ id: 'open', label: e.type === 'disk_low' ? 'Voir le disque' : 'Ouvrir' }] : [];
+        : launch ? [{ id: 'open', label: e.type === 'disk_low' ? 'Voir le disque' : e.type === 'updates' ? 'Voir les mises à jour' : 'Ouvrir' }] : [];
       const send = (offer: ReturnType<typeof cachesOffer>) =>
         notifier
-          .notify({ title, body, urgency: 'critical', actions: offer ? [...actions, { id: 'empty-caches', label: offer.label }] : actions })
+          .notify({ title, body, ...(e.type === 'updates' ? { urgency: 'normal' as const, icon: 'system-software-update' } : { urgency: 'critical' as const }), actions: offer ? [...actions, { id: 'empty-caches', label: offer.label }] : actions })
           .then(
             (choice) => {
               if (choice === 'open' || choice === 'free') launch?.([`--alert=${e.id}`]);
@@ -356,6 +365,20 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   };
   const alert = (id: number, ts: number, type: AlertEvent['type'], groupKey: string | null, groupLabel: string | null, detail: Record<string, unknown>) =>
     notifyAlert({ id, ts, type, groupKey, groupLabel, detail });
+
+  /**
+   * Mises à jour trouvées : une seule annonce existe à la fois. Plus rien en attente : elle disparaît ; rien de neuf : ses nombres
+   * sont tenus à jour sans déranger ; du neuf : elle est remplacée et annoncée (au plus une fois par jour).
+   */
+  const announceUpdates = (d: DatabaseSync, found: UpdatesDetail) => {
+    const ts = now();
+    const prev = lastUpdates(d);
+    if (shouldAnnounce(found, prev, lastSystemRunTs(d), ts)) {
+      d.exec("DELETE FROM events WHERE type = 'updates'");
+      alert(insertEvent(d, ts, 'updates', null, found), ts, 'updates', null, null, found);
+    } else if (prev && !found.total) d.exec("DELETE FROM events WHERE type = 'updates'");
+    else if (prev) d.prepare('UPDATE events SET detail = ? WHERE id = ?').run(JSON.stringify({ ...found, keys: prev.keys }), prev.id);
+  };
 
   /** « Vider les caches (X) » d'une notification tmpfs : vidage par le service, événement tmp_clean, notification du résultat. */
   const emptyCachesFromNotification = (ids: TmpCacheId[]) => {
@@ -921,6 +944,28 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           throw e;
         }
         taken.ack();
+        // mise à jour faite depuis l'app : l'annonce est revue tout de suite
+        if (taken.events.some((e) => e.type === 'packages_run')) updatesAt = t;
+      });
+      step('mises à jour', () => {
+        // horloge reculée : jamais plus d'un intervalle d'attente
+        updatesAt = Math.min(updatesAt, t + UPDATES_EVERY_MS);
+        if (!deps.findUpdates || lookingForUpdates || t < updatesAt || alertsCfg.channels.updates === 'none') return;
+        lookingForUpdates = true;
+        updatesAt = t + UPDATES_EVERY_MS;
+        // en arrière-plan : la minute suivante n'attend pas le réseau
+        deps.findUpdates()
+          .then((found) => {
+            if (found && db) announceUpdates(db, found);
+            if (!found) updatesAt = now() + UPDATES_RETRY_MS;
+          })
+          .catch((e: unknown) => {
+            updatesAt = now() + UPDATES_RETRY_MS;
+            log(`mises à jour: ${(e as Error)?.message ?? String(e)}`);
+          })
+          .finally(() => {
+            lookingForUpdates = false;
+          });
       });
       step('fuites', () => {
         for (const l of leakCandidates(d, t, cfg.leakMinMinutes, cfg.leakMinGrowthMB)) {
