@@ -492,6 +492,11 @@ const configState = (): ConfigState => ({ config, warning, invalid: protection.i
 /** `shown` faux (`--hidden`) : fenêtre créée cachée, collecte suspendue ; placée ensuite (barre des tâches ou réduite). */
 const mayReload = createReloadGuard();
 
+/** Relancer ou désinstaller l'app pendant une mise à jour du système laisserait deux copies ouvertes, ou l'arrêterait en route. */
+function refuseWhilePackagesBusy(what: string): void {
+  if (packages.busy()) throw new Error(`Une mise à jour du système est en cours : attends qu’elle soit terminée pour ${what}.`);
+}
+
 function createWindow(shown = true): void {
   const win = new BrowserWindow({
     width: 1200,
@@ -1380,6 +1385,7 @@ ipcMain.handle('onboarding:install', async () => {
  */
 ipcMain.handle('onboarding:relaunch', async (_e, del: unknown): Promise<{ relaunched: boolean }> => {
   if (!appImage) throw new Error('Pas une AppImage : rien à relancer');
+  refuseWhilePackagesBusy('relancer l’app');
   const [src, copy] = await Promise.all([hashNoFollow(appImage), hashNoFollow(paths.appImage).catch(() => null)]);
   if (!copy) throw new Error(`Copie introuvable ou pas un fichier ordinaire : ${paths.appImage} (installer d'abord)`);
   if (copy.sha256 !== src.sha256) throw new Error(`${paths.appImage} ne correspond pas à l’AppImage lancée : réinstaller`);
@@ -1483,6 +1489,7 @@ ipcMain.handle('migration:retry', async (): Promise<{ report: MigrationReport; r
   const now = currentMigration();
   const early = now.status === 'deferred' || !now.done.includes('stop-legacy-service') && !now.skipped['stop-legacy-service'] || !now.done.includes('move-dirs');
   if (early) {
+    refuseWhilePackagesBusy('relancer l’app');
     quitting = true;
     // la nouvelle instance attend que celle-ci ait réellement quitté avant de toucher aux dossiers
     process.env.PROC_WATCH_WAIT_PID = String(process.pid);
@@ -1585,6 +1592,7 @@ ipcMain.handle('uninstall:plan', (_e, o: unknown) => {
 /** Le main refait le plan (jamais de chemins venus du renderer), le montre dans une confirmation native, puis l'exécute. */
 ipcMain.handle('uninstall:run', async (_e, o: unknown) => {
   if (!isUninstallOptions(o)) throw new Error('Requête invalide');
+  refuseWhilePackagesBusy('désinstaller l’app');
   const plan = uninstallPlan(roots, o, ownedWrapParts(wrapDeps()));
   const s = uninstallSummary(plan, { deb: isDeb(), deskRoot: deskRoot.read().files !== 'absent' });
   if (!(await confirmNative({ title: `Désinstaller ${APP_DISPLAY_NAME}`, message: s.message, detail: s.detail, confirm: 'Désinstaller' }))) return { cancelled: true as const };
@@ -1787,6 +1795,15 @@ const loadUpdateBackend = (): Promise<UpdateBackend> =>
           appImage: ownImage!,
           // I-C : relance par nous, détachée, environnement nettoyé (jamais par electron-updater), puis sortie
           restart: (target) => {
+            // la nouvelle version est déjà en place : elle servira au prochain lancement
+            if (packages.busy()) {
+              void messageBox({
+                type: 'info', title: APP_DISPLAY_NAME, message: 'Nouvelle version installée.',
+                detail: `Une mise à jour du système est en cours : l’app n’est pas redémarrée maintenant. Une fois la mise à jour terminée, quitte ${APP_DISPLAY_NAME} et rouvre-le.`,
+                buttons: ['OK'], noLink: true,
+              });
+              return;
+            }
             quitting = true;
             relaunchDetached({
               ...relaunchHooks(),

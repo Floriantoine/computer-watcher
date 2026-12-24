@@ -235,6 +235,8 @@ const DATA_FILES = [
   // anti-gel (état publié par le service, demandes « frigo », bureau prioritaire) et page Disque
   'antigel-state.json', 'antigel-fridge-request.json', 'antigel-desk.json', 'disk-families.json', 'disk-scan.json', 'disk-measure-request',
 ];
+/** Dossier de la page Paquets (historique des mises à jour, copie de travail des bases de pacman), retiré avec son contenu. */
+const DATA_TREES = ['packages'];
 /** `.updaterId` : identifiant écrit par electron-updater dans le dossier de l'app. */
 const CONFIG_FILES = ['config.json', 'config.json.bak', 'onboarding.json', 'updater.json', 'test-app-update.yml', '.updaterId', 'migration.json', 'wrap-setup.json'];
 /**
@@ -315,6 +317,7 @@ export function uninstallPlan(r: Roots, o: UninstallOptions, wrap: readonly { pa
   if (o.history) {
     for (const set of both.filter((x) => ok(x.dataDir))) {
       for (const f of ownFiles(r, set.dataDir, DATA_FILES, DATA_PATTERNS)) out.push(item('history', f));
+      for (const f of ownFiles(r, set.dataDir, DATA_TREES, [])) out.push({ ...item('history', f), tree: true });
       if (present(set.dataDir)) out.push(item('history', set.dataDir, true));
     }
   }
@@ -359,7 +362,10 @@ function allowedIn(p: AppPathSet, i: UninstallItem): boolean {
     case 'icon': return i.path === p.icon && !i.dir;
     case 'service': return i.path === p.unit && !i.dir;
     case 'appimage': return i.path === p.appImage && !i.dir;
-    case 'history': return i.dir ? i.path === p.dataDir : dirname(i.path) === p.dataDir && allowedName(basename(i.path), DATA_FILES, DATA_PATTERNS);
+    case 'history':
+      if (i.dir) return i.path === p.dataDir;
+      if (dirname(i.path) !== p.dataDir) return false;
+      return i.tree ? DATA_TREES.includes(basename(i.path)) : allowedName(basename(i.path), DATA_FILES, DATA_PATTERNS);
     case 'cache': return i.path === p.updaterCache && !!i.tree && !i.dir;
     case 'config':
       if (i.dir) return i.path === p.configDir;
@@ -475,7 +481,7 @@ export async function runUninstall(plan: readonly UninstallItem[], r: Roots, dep
 /** Texte de la confirmation native : exactement ce qui sera retiré. */
 /** `deskRoot` : protection mémoire système du bureau en place (drop-ins root, jamais retirés ici, comme earlyoom). */
 export function uninstallSummary(plan: readonly UninstallItem[], o: { deb: boolean; deskRoot?: boolean }): { message: string; detail: string } {
-  const lines = plan.length ? plan.map((i) => `• ${i.label}${i.dir ? ' (dossier, s’il est vide)' : i.tree ? ' (profil de l’app, avec son contenu)' : ''} : ${i.path}`) : [`• (aucun fichier de ${APP_DISPLAY_NAME} trouvé)`];
+  const lines = plan.length ? plan.map((i) => `• ${i.label}${i.dir ? ' (dossier, s’il est vide)' : i.tree ? (i.kind === 'history' ? ' (dossier, avec son contenu)' : ' (profil de l’app, avec son contenu)') : ''} : ${i.path}`) : [`• (aucun fichier de ${APP_DISPLAY_NAME} trouvé)`];
   const kept: string[] = [];
   const hasHistory = plan.some((i) => i.kind === 'history');
   const hasConfig = plan.some((i) => i.kind === 'config');
