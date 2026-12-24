@@ -163,6 +163,15 @@ describe('commande dans le PATH', () => {
 });
 
 describe('~/.zshrc', () => {
+  test('octets hors UTF-8 : refusé, fichier intact au bit près', async () => {
+    const rc = join(home, '.zshrc');
+    const raw = Buffer.from([0x23, 0x20, 0x63, 0x61, 0x66, 0xe9, 0x0a]); // « # café » en Latin-1
+    writeFileSync(rc, raw);
+    expect((await item(deps(), 'zshrc')).detail).toContain('UTF-8');
+    await expect(installWrap(deps(), 'zshrc')).rejects.toThrow(/rien n’est modifié/);
+    expect(readFileSync(rc).equals(raw)).toBe(true);
+  });
+
   test('bloc ajouté en fin, sauvegarde horodatée, droits gardés ; retiré proprement avec une autre sauvegarde', async () => {
     const d = deps();
     const rc = join(home, '.zshrc');
