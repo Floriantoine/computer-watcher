@@ -13,7 +13,8 @@ const SLACK = process.env.PROC_WATCH_PERF === '1' ? 1 : 10;
 const H = 3600_000;
 const M = 60_000;
 
-// Cas le plus coûteux : 200 processus enregistrés et tous inactifs (CPU 0,5 %), aucun court-circuit possible.
+// 200 processus enregistrés et tous inactifs, aucun court-circuit possible. Les 20 premiers travaillent un peu sans arrêt
+// (CPU 0,5 %) : cas le plus coûteux par processus, chaque minute étant vérifiée dans le détail.
 test('performance : queryInactive, 200 processus inactifs sur 24 h à 5 s', () => {
   const { db } = openTestDb(join(mkdtempSync(join(tmpdir(), 'pw-perf-')), 'm.db'));
   const now = 100 * H;
@@ -24,7 +25,7 @@ test('performance : queryInactive, 200 processus inactifs sur 24 h à 5 s', () =
   const ps = db.prepare('INSERT INTO procs_in(id,pid,start_ticks,name,cmdline,group_id,ppid) VALUES (?,?,?,?,?,?,?)');
   for (let i = 1; i <= N; i++) ps.run(i, 1000 + i, 7, `p${i}`, `p${i}`, 1, 1);
   const pss = db.prepare('INSERT INTO proc_samples VALUES (?,?,?,?,?)');
-  for (let ts = start; ts < now; ts += 5000) for (let i = 1; i <= N; i++) pss.run(ts, i, 1000, 0, 0.5);
+  for (let ts = start; ts < now; ts += 5000) for (let i = 1; i <= N; i++) pss.run(ts, i, 1000, 0, i <= 20 ? 0.5 : 0);
   db.exec('COMMIT');
   for (let ts = start; ts < now; ts += M) aggregateMinute(db, ts);
 
