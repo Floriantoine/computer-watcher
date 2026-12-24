@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { HEAVY_NAMES } from '../core/antigel/wrap';
 import { antigelFromConfigText, shellInitCli, shouldWrapCli, type WrapCliDeps } from './wrap';
@@ -81,6 +83,17 @@ describe('shell-init zsh', () => {
     expect(s).toMatch(/add-zsh-hook zshaddhistory _cwatch_wrap_history/);
     expect(s).toMatch(/should-wrap --shell zsh --/);
     for (const n of HEAVY_NAMES) expect(s).toContain(n);
+  });
+  test.skipIf(!existsSync('/usr/bin/zsh'))('vrai zsh : la ligne tapée va dans l’historique, sauf avec une espace devant et HIST_IGNORE_SPACE', () => {
+    const { d, out } = deps();
+    shellInitCli(['zsh'], d);
+    const history = (setup: string, typed: string) => {
+      const script = `HISTSIZE=50; ${setup}; ${out.join('')}\n_cwatch_wrap_orig=${JSON.stringify(typed)} _cwatch_wrap_new=reecrite; _cwatch_wrap_history reecrite; print -r -- "code $?"; fc -l 1 || true`; // historique vide : fc échoue
+      return execFileSync('/usr/bin/zsh', ['-f', '-i', '-c', script], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    };
+    expect(history(':', ' tsc --token=x')).toMatch(/code 1\n[\s\S]*tsc --token=x/);
+    expect(history('setopt hist_ignore_space', ' tsc --token=x')).toBe('code 1\n');
+    expect(history('setopt hist_ignore_space', 'tsc')).toMatch(/code 1\n[\s\S]*tsc/);
   });
   test('autre shell ou rien : code 2', () => {
     const { d } = deps();
