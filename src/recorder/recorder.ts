@@ -781,7 +781,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const last = lastSampleTs(db);
       const current = Math.floor(now() / M) * M;
       // reprend à la minute du dernier échantillon (l'agrégation est idempotente) ; les échantillons plus vieux que detailHours sont déjà purgés
-      lastMinute = last === null ? current : Math.max(Math.floor(last / M) * M, current - cfg.detailHours * 3600_000);
+      // dernier échantillon daté dans le futur (horloge reculée depuis) : on reprend à maintenant
+      lastMinute = last === null ? current : last > now() ? current - M : Math.max(Math.floor(last / M) * M, current - cfg.detailHours * 3600_000);
       lastHour = Math.floor(lastMinute / H) * H;
       lastPressureTs = lastEventTs(db, 'pressure');
       tmpfs = { lastTs: lastEventTs(db, 'tmpfs'), armed: false, belowSince: null };
@@ -910,6 +911,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       });
       step('agrégation', () => {
         const current = Math.floor(t / M) * M;
+        // horloge reculée (heure matérielle locale corrigée par NTP après le démarrage) : sans cela, plus rien ne serait agrégé
+        // avant d'avoir rattrapé l'ancienne heure
+        if (lastMinute > current) {
+          lastMinute = current - M;
+          lastHour = Math.floor(lastMinute / H) * H;
+        }
         while (lastMinute < current) {
           aggregateMinute(d, lastMinute);
           lastMinute += M;
