@@ -249,6 +249,8 @@ L'onglet **Disque** (après /tmp) montre ce qui remplit le disque et ce qui peut
 
 L'onglet **Paquets** met à jour tout le système : dépôts officiels (pacman), AUR (yay, sinon paru) et Flatpak (système et utilisateur). Il est réservé à Arch Linux et à ses dérivées ; la vérification demande le paquet `pacman-contrib` (`checkupdates`) et ne touche jamais aux vraies bases de pacman.
 
+![Onglet Paquets pendant une mise à jour : avancement par source, étapes du paquet en cours, téléchargement, vitesse](docs/screenshot-paquets.png)
+
 - **Tout mettre à jour**, une section, ou un seul élément. Les dépôts officiels vont ensemble (`pacman -Syu`) ; mettre à jour un seul paquet officiel reste possible, avec un avertissement (mise à jour partielle). Les paquets AUR dont plus rien ne se sert sont décochés ; « Tout cocher » les reprend d'un coup. La page propose de les retirer (`pacman -Rsu`, simulé d'abord) : la confirmation liste tout ce qui partira, dépendances devenues inutiles comprises, et un retrait qui emporterait un paquet vital est refusé.
 - **Un seul mot de passe** : une session administrateur est ouverte une fois (`pkexec` d'un script figé) et sert à toute la mise à jour. Elle n'accepte que des ordres d'une liste fermée, revalidés de son côté ; `sudo` est remplacé pour yay et paru par un relais vers elle. L'app ne voit jamais le mot de passe.
 - **Blocages** : `pacman -Su` est simulé avant de commencer. Si un paquet installé bloque la mise à jour, la page propose de le retirer (jamais un paquet vital) ou de le garder et de le recompiler juste après.
@@ -258,6 +260,9 @@ L'onglet **Paquets** met à jour tout le système : dépôts officiels (pacman),
 - **Instantané** avant l'installation : crochet de pacman s'il y en a un (snap-pac, timeshift-autosnap), sinon Snapper ou Timeshift. La restauration se fait avec ces outils.
 - **Santé** : après chaque vérification, examen en lecture seule des dépendances (`pacman -Dk`), des fichiers des paquets (`pacman -Qk`), des bibliothèques dont les paquets hors dépôts ont besoin (`readelf`, `ldconfig`), des services en échec et des `.pacnew`. Installer une dépendance manquante ou réinstaller un paquet incomplet est coché d'office ; retirer un paquet cassé se coche à la main. Un problème n'est annoncé réparé que si l'examen suivant ne le retrouve plus.
 - **Noyaux** : ceux installés et ceux offerts par les dépôts, avec leurs étiquettes (en marche, longue durée, version d'essai, temps réel, plus suivi). On coche ce qu'on veut installer ou retirer, et tout se fait avec une confirmation et un seul mot de passe.
+
+  ![Onglet Noyaux : installés, en marche, offerts par les dépôts](docs/screenshot-noyaux.png)
+
   - Rien ne dépend des noms d'une distribution : un noyau installé est le paquet qui possède son `vmlinuz`, et ses en-têtes et modules sont les paquets qui ont des fichiers dans le même dossier de `/usr/lib/modules`. Un noyau offert est un paquet `linux…` accompagné de ses en-têtes ; il s'installe avec les mêmes modules que celui en marche, et la page dit lesquels n'existent pas pour lui.
   - Le noyau en marche ne peut jamais être retiré, ni ses modules (vérifié aussi par la session administrateur). Un noyau dont un autre paquet a besoin (`linux-meta`…) est verrouillé, avec la raison donnée par une simulation de pacman. La confirmation prévient s'il ne reste qu'un seul noyau, si un pilote NVIDIA manque et lequel démarrera ensuite.
   - Après l'installation, l'image de démarrage du nouveau noyau est cherchée dans `/boot` et `/efi`. Si elle manque, `mkinitcpio` est relancé une fois ; si elle manque encore, l'installation est défaite et rien d'autre n'est retiré. Le menu de GRUB est refait si aucun crochet de pacman ne l'a fait, jamais s'il a été écrit à la main.
