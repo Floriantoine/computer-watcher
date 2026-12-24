@@ -49,6 +49,7 @@ import { userDataPath } from './userDataPath';
 import { defaultSystemctlSync, migrateEarly, ownAppImageExes, migrateLate, migrationState, realDirUser, realLegacyInstance, waitPidGone, type MigrateDeps } from './migrateName';
 import { migrationLines, type MigrationReport } from '../core/nameMigration';
 import { createAppImageBackend } from './appImageUpdate';
+import { createReloadGuard } from './crashReload';
 import { relaunchDetached, sanitizeAppImageEnv } from './relaunch';
 import { createPrefsStore, createReleasesApiBackend, createUpdateController, type UpdateBackend } from './updater';
 import { isReleaseUrl, RELEASES_API_URL, testFeedFromEnv, updateMode } from '../core/update';
@@ -485,6 +486,8 @@ function send(): void {
 const configState = (): ConfigState => ({ config, warning, invalid: protection.invalid, ...(ruleIssues.length ? { ruleIssues } : {}) });
 
 /** `shown` faux (`--hidden`) : fenêtre créée cachée, collecte suspendue ; placée ensuite (barre des tâches ou réduite). */
+const mayReload = createReloadGuard();
+
 function createWindow(shown = true): void {
   const win = new BrowserWindow({
     width: 1200,
@@ -584,6 +587,12 @@ function createWindow(shown = true): void {
     activity.blurredAt = null;
     // Sous Wayland, une fenêtre réduite par l'app puis restaurée par le compositeur ne reçoit que `focus`.
     if (activity.hidden || slowed) resume();
+  });
+  // processus d'affichage tué (mémoire saturée) ou planté : sans cela, la fenêtre reste vide jusqu'à ce qu'on quitte l'app
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (quitting || d.reason === 'clean-exit' || win.isDestroyed()) return;
+    console.error(`fenêtre: processus d'affichage perdu (${d.reason})`);
+    if (mayReload(Date.now())) win.webContents.reload();
   });
   win.webContents.on('did-finish-load', () => {
     windowHidden = activity.hidden;
@@ -1586,6 +1595,8 @@ function showWindow(): void {
     createWindow();
     return;
   }
+  // page morte et limite de rechargements atteinte : demandée par l'utilisateur, elle est rechargée quand même
+  if (mainWin.webContents.isCrashed()) mainWin.webContents.reload();
   if (mainWin.isMinimized()) mainWin.restore();
   mainWin.show();
   mainWin.focus();
