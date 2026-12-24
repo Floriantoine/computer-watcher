@@ -349,7 +349,7 @@ describe('désinstaller', () => {
   test('anti-gel, page Disque, rappel du lancement dans le budget : fichiers et temporaires retirés, dossiers retirés', async () => {
     const p = await fullInstall();
     const data = ['antigel-state.json', 'antigel-state.json.4242.tmp', 'antigel-fridge-request.json', 'antigel-fridge-request.json.4242.lx3k9a.tmp',
-      'antigel-desk.json', 'disk-families.json', 'disk-measure-request'];
+      'antigel-desk.json', 'disk-families.json', 'disk-scan.json', 'disk-scan.json.4242.tmp', 'disk-measure-request'];
     const config = ['wrap-setup.json', '.wrap-setup.json.4242.0a1b2c3d4e5f.tmp', '.onboarding.json.17.ffffffffffff.tmp'];
     for (const n of data) writeFileSync(join(p.dataDir, n), '{}');
     for (const n of config) writeFileSync(join(p.configDir, n), '{}');
@@ -362,6 +362,25 @@ describe('désinstaller', () => {
     expect(r.failed).toEqual([]);
     expect(existsSync(p.dataDir)).toBe(false);
     expect(existsSync(p.configDir)).toBe(false);
+  });
+
+  test('page Paquets : dossier retiré avec l’historique seulement, sans suivre le lien vers la base de pacman', async () => {
+    const p = await fullInstall();
+    const pacman = join(roots.home, 'var-lib-pacman-local');
+    mkdirSync(pacman);
+    writeFileSync(join(pacman, 'ALPM_DB_VERSION'), '9');
+    const dir = join(p.dataDir, 'packages');
+    mkdirSync(join(dir, 'db/sync'), { recursive: true });
+    symlinkSync(pacman, join(dir, 'db/local'));
+    writeFileSync(join(dir, 'runs.jsonl'), '{}');
+    expect(uninstallPlan(roots, { history: false, config: true }).map((i) => i.path)).not.toContain(dir);
+    const plan = uninstallPlan(roots, { history: true, config: false });
+    expect(plan.find((i) => i.path === dir)).toMatchObject({ kind: 'history', tree: true });
+    expect(uninstallSummary(plan, { deb: false }).detail).toContain(`(dossier, avec son contenu) : ${dir}`);
+    const r = await runUninstall(plan, roots, { service: okService() });
+    expect(r.failed).toEqual([]);
+    expect(existsSync(p.dataDir)).toBe(false);
+    expect(readFileSync(join(pacman, 'ALPM_DB_VERSION'), 'utf8')).toBe('9');
   });
 
   test('fichiers inconnus des dossiers de données et de config : jamais listés, dossier laissé', async () => {

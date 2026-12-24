@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 
 export interface NotifyAction { id: string; label: string }
 /** `waitMs` : arrêt forcé du notify-send en attente d'un clic ; absent, il vit autant que la notification. */
-export interface NotifyRequest { title: string; body: string; urgency: 'normal' | 'critical'; actions: NotifyAction[]; waitMs?: number }
+export interface NotifyRequest { title: string; body: string; urgency: 'normal' | 'critical'; actions: NotifyAction[]; waitMs?: number; icon?: string }
 /** unknown : pas encore détecté ; actions : `--action` supporté ; plain : sans boutons ; unavailable : binaire absent. */
 export type NotifierState = 'unknown' | 'actions' | 'plain' | 'unavailable';
 export interface Notifier {
@@ -26,7 +26,7 @@ export function notifyArgs(req: NotifyRequest, withActions: boolean): string[] {
   return [
     `--app-name=${APP_DISPLAY_NAME}`,
     `--urgency=${req.urgency}`,
-    '--icon=dialog-warning',
+    `--icon=${req.icon ?? 'dialog-warning'}`,
     ...(withActions ? req.actions.map((a) => `--action=${a.id}=${a.label}`) : []),
     // fin des options : un titre ou un corps qui commence par « - » reste un texte
     '--',

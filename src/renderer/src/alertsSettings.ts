@@ -12,6 +12,7 @@ export const SETTINGS_ALERT_TYPES: { type: AlertType; label: string }[] = [
   { type: 'rule_action', label: 'Règle automatique exécutée' },
   { type: 'rule_dry_run', label: 'Règle en simulation' },
   { type: 'disk_low', label: 'Disque presque plein' },
+  { type: 'updates', label: 'Mises à jour du système disponibles' },
 ];
 
 /** État de la prévision ② affiché à côté de sa ligne ; null quand elle fonctionne (ou état inconnu). */

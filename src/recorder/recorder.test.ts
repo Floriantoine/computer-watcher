@@ -166,6 +166,31 @@ test('base d\'une version plus récente : statut en erreur, inactif, aucune écr
   rec.stop();
 });
 
+test.each([['en marche', false], ['service redémarré après le recul', true]])('horloge reculée de 2 h (%s) : les minutes suivantes sont agrégées tout de suite', (_n, restart) => {
+  const s = setup();
+  let rec = s.rec;
+  s.advance(10 * 3600_000);
+  rec.start();
+  rec.tick();
+  s.advance(60_000);
+  rec.minuteJob();
+  const back = s.advance(-2 * 3600_000);
+  if (restart) {
+    rec.stop();
+    rec = createRecorder({ dataDir: join(s.base, 'data'), configDir: join(s.base, 'cfg'), procRoot: s.procRoot, now: () => s.advance(0), cpuCount: 4, log: () => {} });
+    rec.start();
+  }
+  for (let i = 0; i < 3; i++) {
+    rec.tick();
+    s.advance(60_000);
+    rec.minuteJob();
+  }
+  const n = s.db().prepare('SELECT COUNT(*) n FROM system_minute WHERE ts >= ? AND ts < ?').get(Math.floor(back / 60_000) * 60_000, back + 3 * 60_000);
+  expect(n).toEqual({ n: 3 });
+  expect(s.db().prepare('SELECT COUNT(*) n FROM system_hour WHERE ts <= ?').get(back)).toEqual({ n: 1 });
+  rec.stop();
+});
+
 test('minuteJob : tables horaires alimentées (heure en cours recalculée), vidées par clear-request', () => {
   const { rec, advance, db, base } = setup();
   rec.start();

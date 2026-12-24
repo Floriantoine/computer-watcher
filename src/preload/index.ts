@@ -5,9 +5,14 @@ import type { EarlyoomSettings } from '../core/earlyoom';
 import type { DeskRootResult, DeskRootStatus } from '../core/antigel/deskRoot';
 import type { SunNode } from '../core/disk/sunTree';
 import type { FamiliesFile, FamilyId } from '../core/disk/families';
+import type { ProjectsView, RemoveResult, SizeList } from '../core/disk/protect';
 import type { DiskCleanAllResult, DiskCleanRequest, ExtrasView } from '../core/disk/extras';
 import type { EarlyoomReminderKind, EarlyoomSetupMode } from '../core/earlyoomSetup';
 import type { AboutInfo, AutostartInfo, InstallOutcome, OnboardingInfo, UninstallItem, UninstallOptions, UninstallResult } from '../core/onboarding';
+import type { ApplyOutcome, ConsoleLine, DropOutcome, PackagesCheck, PackagesRequest, PackagesView } from '../core/packages/types';
+import type { RepairOutcome } from '../core/packages/health';
+import type { HistoryView } from '../core/packages/history';
+import type { ProgressView } from '../core/packages/progress';
 import type { MigrationReport } from '../core/nameMigration';
 import type { RuleStats } from '../core/rules/types';
 import type { SwapView } from '../core/swap';
@@ -156,7 +161,9 @@ const api = {
     emptyCaches: (ids: TmpCacheId[]): Promise<TmpCachesOutcome> => ipcRenderer.invoke('tmp:emptyCaches', ids),
   },
   disk: {
-    /** Arbre du dossier personnel pour le soleil (gardé 10 min ; `force` : « Actualiser »). */
+    /** Dernier arbre connu, même d'un lancement précédent ; `stale` : `scan` va le refaire ou en relire une partie. */
+    scanKept: (): Promise<{ tree: SunNode; truncated: boolean; at: number; stale: boolean } | null> => ipcRenderer.invoke('disk:scan-kept'),
+    /** Arbre à jour du dossier personnel pour le soleil (gardé 10 min ; `force` : « Actualiser »). */
     scan: (force = false): Promise<{ tree: SunNode; truncated: boolean; at: number }> => ipcRenderer.invoke('disk:scan', force),
     /** Mesure des familles récupérables (relancée si plus de 24 h ou `force`) et raisons de refus déjà connues. */
     families: (force = false): Promise<{
@@ -169,10 +176,16 @@ const api = {
     extras: (force = false): Promise<ExtrasView> => ipcRenderer.invoke('disk:extras', force),
     /** Défaut des dossiers de projets (parents des projets vus dans l'historique) et dossier personnel. */
     projectRootsDefault: (): Promise<{ home: string; roots: string[] }> => ipcRenderer.invoke('disk:project-roots-default'),
-    /** Disques réels surveillés : taille, libre, place récupérable des familles qui s'y trouvent. */
-    partitions: (): Promise<{ mount: string; sizeKB: number; availKB: number; reclaimKB: number }[]> => ipcRenderer.invoke('disk:partitions'),
+    /** Disques réels surveillés : taille, libre, place récupérable des familles qui s'y trouvent ; `freeOnly` : tailles et libre relus seulement. */
+    partitions: (freeOnly = false): Promise<{ mount: string; sizeKB: number; availKB: number; reclaimKB: number }[]> => ipcRenderer.invoke('disk:partitions', freeOnly),
     /** Ouvre un dossier du soleil dans le gestionnaire de fichiers (dossier réel sous HOME seulement). */
     open: (path: string): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('disk:open', path),
+    /** Contenu d'un dossier, du plus gros au plus petit ; `all` : petits éléments compris. */
+    list: (path: string, all = false): Promise<SizeList> => ipcRenderer.invoke('disk:list', path, all),
+    /** Projets des dossiers de projets : taille, dernier changement, copie ailleurs ou non. */
+    projects: (): Promise<ProjectsView> => ipcRenderer.invoke('disk:projects'),
+    /** Retire un élément listé : confirmation native, corbeille par défaut. */
+    remove: (path: string): Promise<RemoveResult> => ipcRenderer.invoke('disk:remove', path),
     /** Page quittée : le parcours en cours est annulé 30 s plus tard. */
     leaveScan: (): Promise<void> => ipcRenderer.invoke('disk:scan-cancel'),
     /** Étape du ménage en cours : mesure des tailles, confirmation, suppression. */
@@ -189,6 +202,48 @@ const api = {
       ipcRenderer.on('disk:scan-progress', handler);
       return () => {
         ipcRenderer.removeListener('disk:scan-progress', handler);
+      };
+    },
+  },
+  /** Mises à jour du système (page Paquets) : dépôts, AUR, Flatpak. */
+  packages: {
+    get: (): Promise<{ view: PackagesView; progress: ProgressView | null }> => ipcRenderer.invoke('packages:get'),
+    /** Vérifie les mises à jour, sans aucun droit administrateur. */
+    check: (): Promise<PackagesCheck> => ipcRenderer.invoke('packages:check'),
+    /** Confirmation native, une seule authentification, puis la mise à jour ; rend la main dès qu'elle a démarré. */
+    run: (req: PackagesRequest): Promise<ApplyOutcome> => ipcRenderer.invoke('packages:run', req),
+    /** Réponse à un correctif qui demande un accord. */
+    answer: (yes: boolean): Promise<void> => ipcRenderer.invoke('packages:answer', yes),
+    /** Retire des paquets que plus rien n'utilise (identifiants de la dernière vérification). */
+    drop: (ids: string[]): Promise<DropOutcome> => ipcRenderer.invoke('packages:drop', ids),
+    /** Répare des problèmes du dernier examen de santé. */
+    repair: (ids: string[]): Promise<RepairOutcome> => ipcRenderer.invoke('packages:repair', ids),
+    /** Installe et retire des noyaux (noms du dernier relevé) : une confirmation et un seul mot de passe pour le tout. */
+    kernels: (add: string[], drop: string[]): Promise<ApplyOutcome> => ipcRenderer.invoke('packages:kernels', add, drop),
+    /** Arrête ce qui peut l'être sans risque (jamais une installation commencée). */
+    cancel: (): Promise<void> => ipcRenderer.invoke('packages:cancel'),
+    /** Historique et statistiques, depuis le journal de pacman ; `query` : un paquet dans tout l'historique. */
+    history: (query = ''): Promise<HistoryView> => ipcRenderer.invoke('packages:history', query),
+    onView(cb: (v: PackagesView) => void): () => void {
+      const handler = (_e: IpcRendererEvent, v: PackagesView) => cb(v);
+      ipcRenderer.on('packages:view', handler);
+      return () => {
+        ipcRenderer.removeListener('packages:view', handler);
+      };
+    },
+    onProgress(cb: (p: ProgressView) => void): () => void {
+      const handler = (_e: IpcRendererEvent, p: ProgressView) => cb(p);
+      ipcRenderer.on('packages:progress', handler);
+      return () => {
+        ipcRenderer.removeListener('packages:progress', handler);
+      };
+    },
+    /** Sortie des outils, par paquets de lignes. */
+    onLines(cb: (l: ConsoleLine[]) => void): () => void {
+      const handler = (_e: IpcRendererEvent, l: ConsoleLine[]) => cb(l);
+      ipcRenderer.on('packages:lines', handler);
+      return () => {
+        ipcRenderer.removeListener('packages:lines', handler);
       };
     },
   },

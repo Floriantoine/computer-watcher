@@ -1,5 +1,6 @@
 // src/core/history/maintenance.ts
 import type { DatabaseSync } from 'node:sqlite';
+import { rollback } from './db';
 import { detectLeak } from './leak';
 
 const M = 60_000;
@@ -39,7 +40,7 @@ export function aggregateHour(db: DatabaseSync, hourStart: number): void {
     rollupHours(db, { from: hourStart, to: hourStart + H });
     db.exec('COMMIT');
   } catch (e) {
-    db.exec('ROLLBACK');
+    rollback(db);
     throw e;
   }
 }
@@ -75,7 +76,7 @@ export function aggregateMinute(db: DatabaseSync, minuteStart: number): void {
     ).run(minuteStart, minuteStart, end);
     db.exec('COMMIT');
   } catch (e) {
-    db.exec('ROLLBACK');
+    rollback(db);
     throw e;
   }
 }
@@ -105,7 +106,7 @@ export function purge(db: DatabaseSync, now: number, detailHours: number, summar
     }
     db.exec('COMMIT');
   } catch (e) {
-    db.exec('ROLLBACK');
+    rollback(db);
     throw e;
   }
   db.exec('PRAGMA incremental_vacuum(2000);');
@@ -122,7 +123,7 @@ export function clearAll(db: DatabaseSync): void {
     for (const t of ALL_TABLES) db.exec(`DELETE FROM ${t}`);
     db.exec('COMMIT');
   } catch (e) {
-    db.exec('ROLLBACK');
+    rollback(db);
     throw e;
   }
   db.exec('PRAGMA incremental_vacuum;');

@@ -129,3 +129,16 @@ describe('disk_low : « Voir le disque »', () => {
     expect(notificationTarget(ev(1, 1, 'disk_low'))).toEqual({ view: 'disk' });
   });
 });
+
+describe('updates : « Voir les mises à jour »', () => {
+  test('pop-up et notification du bureau → page Paquets', () => {
+    expect(popupAction(ev(1, 1, 'updates'), () => true)).toEqual({ kind: 'packages', label: 'Voir les mises à jour' });
+    expect(clickTarget(ev(1, 1, 'updates'), () => true)).toEqual({ view: 'packages' });
+    expect(notificationTarget(ev(1, 1, 'updates'))).toEqual({ view: 'packages' });
+  });
+  test('nombres tenus à jour : le pop-up affiché est rafraîchi', () => {
+    const at = (total: number) => ({ total: 1, alerts: [{ ...ev(1, 1, 'updates'), detail: { total } }] });
+    expect(sameUnseen(at(12), at(12))).toBe(true);
+    expect(sameUnseen(at(12), at(3))).toBe(false);
+  });
+});

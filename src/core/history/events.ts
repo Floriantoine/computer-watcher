@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
-export type EventType = 'earlyoom_kill' | 'pressure' | 'gap' | 'app_kill' | 'leak' | 'tmpfs' | 'forecast' | 'rule_action' | 'rule_dry_run' | 'earlyoom_setup' | 'tmp_clean' | 'disk_low' | 'disk_clean' | 'antigel_oom';
+export type EventType = 'earlyoom_kill' | 'pressure' | 'gap' | 'app_kill' | 'leak' | 'tmpfs' | 'forecast' | 'rule_action' | 'rule_dry_run' | 'earlyoom_setup' | 'tmp_clean' | 'disk_low' | 'disk_clean' | 'antigel_oom' | 'packages_run' | 'updates';
 
 const EARLYOOM = /sending (SIGTERM|SIGKILL) to process (\d+)(?: uid (\d+))? "([^"]*)"/;
 
@@ -106,7 +106,29 @@ export interface DiskCleanEvent {
   detail: { freedKB: number; done: string[]; refused: { id: string; reason: string }[] };
 }
 
-export type AppEvent = AppKillEvent | EarlyoomSetupEvent | TmpCleanEvent | DiskCleanEvent;
+/** Mise à jour du système depuis la page Paquets : éléments mis à jour, en échec, retirés. */
+export interface PackagesRunEvent {
+  ts: number;
+  type: 'packages_run';
+  groupKey: null;
+  detail: { outcome: 'done' | 'partial' | 'failed' | 'cancelled'; updated: number; failed: string[]; removed: string[]; durationMs: number; kernels?: { added: string[]; dropped: string[] } };
+}
+
+export type AppEvent = AppKillEvent | EarlyoomSetupEvent | TmpCleanEvent | DiskCleanEvent | PackagesRunEvent;
+
+function parsePackagesRun(obj: Record<string, unknown>): PackagesRunEvent | null {
+  if (obj.groupKey !== null) return null;
+  const d = obj.detail as Record<string, unknown> | null;
+  if (typeof d !== 'object' || d === null || Array.isArray(d)) return null;
+  const { outcome, updated, failed, removed, durationMs, kernels } = d;
+  if (outcome !== 'done' && outcome !== 'partial' && outcome !== 'failed' && outcome !== 'cancelled') return null;
+  if (!Number.isSafeInteger(updated) || !Number.isFinite(durationMs as number)) return null;
+  const names = (v: unknown): v is string[] => Array.isArray(v) && v.every((n) => typeof n === 'string');
+  if (!names(failed) || !names(removed)) return null;
+  const k = kernels as { added?: unknown; dropped?: unknown } | null | undefined;
+  const changed = k && names(k.added) && names(k.dropped) ? { kernels: { added: [...k.added], dropped: [...k.dropped] } } : {};
+  return { ts: obj.ts as number, type: 'packages_run', groupKey: null, detail: { outcome, updated: updated as number, failed: [...failed], removed: [...removed], durationMs: durationMs as number, ...changed } };
+}
 
 function parseDiskClean(obj: Record<string, unknown>): DiskCleanEvent | null {
   if (obj.groupKey !== null) return null;
@@ -175,6 +197,11 @@ export function parseAppEvents(text: string): AppEvent[] {
       }
       if (obj.type === 'disk_clean') {
         const t = parseDiskClean(obj);
+        if (t) out.push(t);
+        continue;
+      }
+      if (obj.type === 'packages_run') {
+        const t = parsePackagesRun(obj);
         if (t) out.push(t);
         continue;
       }
@@ -273,6 +300,24 @@ export function lastDiskLowByMount(db: DatabaseSync, since: number): Map<string,
     }
   }
   return out;
+}
+
+/** Dernière mise à jour lancée depuis l'app ; un changement de noyau n'en est pas une. */
+export function lastSystemRunTs(db: DatabaseSync): number | null {
+  return (db.prepare("SELECT MAX(ts) AS ts FROM events WHERE type = 'packages_run' AND json_extract(detail, '$.kernels') IS NULL").get() as { ts: number | null }).ts;
+}
+
+/** Annonce de mises à jour encore affichée (une seule à la fois) ; détail illisible : rien d'annoncé. */
+export function lastUpdates(db: DatabaseSync): { id: number; at: number; keys: string[] } | null {
+  const r = db.prepare("SELECT id, ts, detail FROM events WHERE type = 'updates' ORDER BY ts DESC, id DESC LIMIT 1").get() as { id: number; ts: number; detail: string } | undefined;
+  if (!r) return null;
+  let keys: unknown;
+  try {
+    keys = (JSON.parse(r.detail) as { keys?: unknown }).keys;
+  } catch {
+    // détail illisible
+  }
+  return { id: r.id, at: r.ts, keys: Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string') : [] };
 }
 
 /** Événements de règles depuis `since` (ordre chronologique) ; détail sans `ruleId` ou `result` texte ignoré. */

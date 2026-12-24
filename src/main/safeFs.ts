@@ -4,7 +4,7 @@
 // XDG_CONFIG_HOME, XDG_DATA_HOME) peut être un lien : c'est le choix de l'utilisateur.
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, constants as C, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, promises as fsp, readdirSync, readFileSync, readlinkSync, renameSync,
+  accessSync, closeSync, constants as C, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, promises as fsp, readdirSync, readFileSync, readlinkSync, renameSync,
   rmdirSync, unlinkSync, writeSync,
 } from 'node:fs';
 import { sep } from 'node:path';
@@ -317,25 +317,28 @@ export function removeDirIfEmptySafe(roots: readonly string[], path: string): 'r
   }
 }
 
-/** Noms d’un dossier de l’app ouvert sans suivre de lien (lui compris) ; absent → [], lien → erreur. */
-export function listDirSafe(roots: readonly string[], path: string): string[] {
+/** Dossier ouvert sans suivre de lien (lui compris), à fermer par l'appelant ; absent → null, lien → erreur. */
+export function openDirSafe(roots: readonly string[], path: string): number | null {
   const parent = openParent(roots, path, false);
-  if (!parent) return [];
+  if (!parent) return null;
   try {
-    let fd: number;
-    try {
-      fd = openSync(fdPath(parent.fd, parent.name), DIR_NOFOLLOW);
-    } catch (e) {
-      if (code(e) === 'ENOENT') return [];
-      throw code(e) === 'ELOOP' ? linkError(path) : e;
-    }
-    try {
-      return readdirSync(`/proc/self/fd/${fd}`);
-    } finally {
-      closeSync(fd);
-    }
+    return openSync(fdPath(parent.fd, parent.name), DIR_NOFOLLOW);
+  } catch (e) {
+    if (code(e) === 'ENOENT') return null;
+    throw code(e) === 'ELOOP' ? linkError(path) : e;
   } finally {
     closeSync(parent.fd);
+  }
+}
+
+/** Noms d’un dossier de l’app ouvert sans suivre de lien (lui compris) ; absent → [], lien → erreur. */
+export function listDirSafe(roots: readonly string[], path: string): string[] {
+  const fd = openDirSafe(roots, path);
+  if (fd === null) return [];
+  try {
+    return readdirSync(`/proc/self/fd/${fd}`);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -350,17 +353,59 @@ export function mountPointsOf(mountinfo: string): string[] {
 
 const isUnder = (p: string, dir: string) => p.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
 
+/** Élément laissé intact : l'utilisateur n'a pas le droit d'en vider une partie (fichiers créés par root, souvent par Docker). */
+export class LockedTreeError extends Error {
+  override name = 'LockedTreeError';
+}
+
+/** Lève LockedTreeError si un dossier non vide d'un autre utilisateur, non modifiable, se trouve dans `dfd`. Lecture seule. */
+function assertOwnTree(dfd: number, real: string, uid: number, depth: number): void {
+  if (depth > MAX_DEPTH) return; // refusé ensuite par emptyDir
+  const self = `/proc/self/fd/${dfd}`;
+  const entries = readdirSync(self, { withFileTypes: true });
+  if (entries.length && fstatSync(dfd).uid !== uid) {
+    try {
+      accessSync(self, C.W_OK | C.X_OK);
+    } catch {
+      throw new LockedTreeError(real);
+    }
+  }
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const child = `${real}/${e.name}`;
+    let cfd: number;
+    try {
+      cfd = openSync(fdPath(dfd, e.name), DIR_NOFOLLOW);
+    } catch (err) {
+      if (code(err) === 'EACCES') throw new LockedTreeError(child);
+      throw err;
+    }
+    try {
+      assertOwnTree(cfd, child, uid, depth + 1);
+    } finally {
+      closeSync(cfd);
+    }
+  }
+}
+
+/** Dossier de l'utilisateur en lecture seule (caches Go, archives extraites) : rouvert en écriture pour être vidé. */
+function unlockOwn(dfd: number, uid: number): void {
+  const st = fstatSync(dfd);
+  if (st.uid === uid && (st.mode & 0o300) !== 0o300) fchmodSync(dfd, (st.mode & 0o777) | 0o700);
+}
+
 /**
  * Vide un dossier ouvert sans suivre de lien : fichiers et liens retirés (un lien n'est jamais suivi), sous-dossiers
  * récursifs. Jamais à travers un point de montage : un sous-dossier d'un autre `dev`, ou listé dans mountinfo (montage
  * lié du même dev), est laissé et noté dans `skipped`. Renvoie vrai si le dossier est entièrement vidé.
  */
-function emptyDir(dfd: number, real: string, dev: number, mounts: readonly string[], skipped: string[], depth: number): boolean {
+function emptyDir(dfd: number, real: string, dev: number, mounts: readonly string[], skipped: string[], depth: number, unlockUid?: number): boolean {
   if (depth > MAX_DEPTH) {
     skipped.push(`${real} (arborescence trop profonde)`);
     return false;
   }
   let complete = true;
+  if (unlockUid !== undefined) unlockOwn(dfd, unlockUid);
   for (const e of readdirSync(`/proc/self/fd/${dfd}`)) {
     const child = `${real}/${e}`;
     const st = lstatSync(fdPath(dfd, e));
@@ -378,7 +423,7 @@ function emptyDir(dfd: number, real: string, dev: number, mounts: readonly strin
           complete = false;
           continue;
         }
-        done = emptyDir(cfd, child, dev, mounts.filter((m) => isUnder(m, child)), skipped, depth + 1);
+        done = emptyDir(cfd, child, dev, mounts.filter((m) => isUnder(m, child)), skipped, depth + 1, unlockUid);
       } finally {
         closeSync(cfd);
       }
@@ -393,9 +438,11 @@ function emptyDir(dfd: number, real: string, dev: number, mounts: readonly strin
  * Retire une arborescence de l’app (profil Chromium de l'app, cache de l'updater) par descripteurs de dossier, sans
  * jamais suivre de lien ni traverser de point de montage (autre `dev`, ou montage listé dans /proc/self/mountinfo) : ces
  * sous-arbres sont laissés et signalés (erreur après avoir retiré le reste). `allowTopLink` : l'élément lui-même peut
- * être un lien (SingletonLock, cache remplacé par un lien), retiré sans être suivi.
+ * être un lien (SingletonLock, cache remplacé par un lien), retiré sans être suivi. `ownerUid` : tout ou rien — un élément
+ * qui contient des fichiers verrouillés d'un autre utilisateur est laissé intact (LockedTreeError), et les dossiers en
+ * lecture seule de l'utilisateur sont vidés quand même.
  */
-export function removeTreeSafe(roots: readonly string[], path: string, o: { allowTopLink?: boolean; mountinfo?: string } = {}): 'removed' | 'absent' {
+export function removeTreeSafe(roots: readonly string[], path: string, o: { allowTopLink?: boolean; mountinfo?: string; ownerUid?: number } = {}): 'removed' | 'absent' {
   const parent = openParent(roots, path, false);
   if (!parent) return 'absent';
   try {
@@ -411,14 +458,21 @@ export function removeTreeSafe(roots: readonly string[], path: string, o: { allo
       unlinkSync(fdPath(parent.fd, parent.name));
       return 'removed';
     }
-    const top = openSync(fdPath(parent.fd, parent.name), DIR_NOFOLLOW);
+    let top: number;
+    try {
+      top = openSync(fdPath(parent.fd, parent.name), DIR_NOFOLLOW);
+    } catch (e) {
+      if (o.ownerUid !== undefined && code(e) === 'EACCES') throw new LockedTreeError(path);
+      throw e;
+    }
     let complete: boolean;
     const skipped: string[] = [];
     try {
       const real = readlinkSync(`/proc/self/fd/${top}`);
       const mounts = mountPointsOf(o.mountinfo ?? readFileSync('/proc/self/mountinfo', 'utf8')).filter((m) => m === real || isUnder(m, real));
       if (mounts.includes(real) || fstatSync(top).dev !== fstatSync(parent.fd).dev) throw new Error(`${path} est un point de montage : laissé`);
-      complete = emptyDir(top, real, fstatSync(top).dev, mounts, skipped, 0);
+      if (o.ownerUid !== undefined) assertOwnTree(top, real, o.ownerUid, 0);
+      complete = emptyDir(top, real, fstatSync(top).dev, mounts, skipped, 0, o.ownerUid);
     } finally {
       closeSync(top);
     }

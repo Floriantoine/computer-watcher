@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, test } from 'vitest';
+import { afterAll, describe, expect, test, vi } from 'vitest';
 import { familyRoots, type FamilyId, type FamilyRoots } from '../core/disk/families';
-import { cleanFamilies, diskCleanEvent, realProcByName, staticRefusal, type CleanDeps } from './diskClean';
+import { cleanFamilies, defaultTrashLocked, diskCleanEvent, onePerDisk, realProcByName, removalReason, staticRefusal, type CleanDeps } from './diskClean';
+import { runDiskRoot, type RootRequest, type RootResults } from './diskRoot';
 
 // HOME et XDG temporaires sous ~/.cache/pw-disk-* (même disque que le dossier personnel, jamais les vrais caches)
 mkdirSync(join(homedir(), '.cache'), { recursive: true });
@@ -37,6 +39,13 @@ function fakeHome() {
   return { base, home, roots, precious };
 }
 
+const OK = { ok: true, cancelled: false };
+/** Tout réussit, un appel noté par passage administrateur. */
+const rootOk = (calls: string[][]) => async (r: RootRequest): Promise<RootResults> => {
+  calls.push([...r.actions, ...(r.trash ? ['trash', ...r.trash.names] : [])]);
+  return Object.fromEntries([...r.actions, 'trash'].map((a) => [a, OK]));
+};
+
 /** Dépendances neutres : confirmation acceptée, personne n'utilise rien, statfs qui « libère » 1000 Ko par appel. */
 function deps(roots: FamilyRoots, o: Partial<CleanDeps> = {}) {
   let avail = 5000;
@@ -50,7 +59,7 @@ function deps(roots: FamilyRoots, o: Partial<CleanDeps> = {}) {
     dirUser: () => null,
     procByName: () => null,
     statfs: () => ({ availKB: (avail += 1000) }),
-    runRoot: async () => ({ ok: true, cancelled: false }),
+    runRoot: rootOk([]),
     mountinfo: () => '',
     sizes: { npm: 8 * 1024 * 1024, uv: 1024 },
     rootUnavailable: () => null,
@@ -168,27 +177,111 @@ describe('cleanFamilies', () => {
     expect(existsSync(join(home, '.npm/_cacache'))).toBe(true);
   });
 
-  test('root : runRoot appelé avec l’action seule ; annulation pkexec = « annulé », pas une erreur', async () => {
+  test('root : un seul passage administrateur pour toutes les familles, un résultat chacune ; annulation = « annulé »', async () => {
     const { roots } = fakeHome();
-    const calls: string[] = [];
+    const calls: string[][] = [];
+    const both = await cleanFamilies(['pkg-cache', 'npm', 'journal'], deps(roots, { runRoot: rootOk(calls), rootPresent: () => true }).d);
+    expect(calls).toEqual([['pkg-cache', 'journal']]);
+    expect(both.done).toEqual(['npm', 'pkg-cache', 'journal']);
     const { d } = deps(roots, {
-      runRoot: async (a) => {
-        calls.push(a);
-        return a === 'journal' ? { ok: false, cancelled: true } : { ok: true, cancelled: false };
-      },
-      rootPresent: () => true,
+      runRoot: async () => ({ 'pkg-cache': { ok: false, cancelled: false, error: 'raté' }, journal: { ok: false, cancelled: true } }), rootPresent: () => true,
     });
-    const r = await cleanFamilies(['pkg-cache', 'journal'], d);
-    expect(calls).toEqual(['pkg-cache', 'journal']);
-    expect(r.done).toEqual(['pkg-cache']);
-    expect(r.refused).toEqual([{ id: 'journal', reason: 'annulé' }]);
+    expect((await cleanFamilies(['pkg-cache', 'journal'], d)).refused).toEqual([{ id: 'pkg-cache', reason: 'raté' }, { id: 'journal', reason: 'annulé' }]);
+  });
+
+  describe('corbeille avec des fichiers créés par root', () => {
+    /** « bolt » : dossier non modifiable ; l'utilisateur de l'app est simulé différent, il lui paraît donc étranger. */
+    function lockedTrash() {
+      const h = fakeHome();
+      const trash = join(h.home, '.local/share/Trash');
+      const deep = join(trash, 'files/bolt/node_modules');
+      mkdirSync(deep, { recursive: true });
+      writeFileSync(join(trash, 'files/bolt/app.ts'), 'x');
+      writeFileSync(join(deep, 'x.js'), 'x');
+      chmodSync(deep, 0o555);
+      writeFileSync(join(trash, 'info/bolt.trashinfo'), 'x');
+      writeFileSync(join(trash, 'info/orpheline.trashinfo'), 'x');
+      const uid = process.getuid!();
+      const spy = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+      return { ...h, trash, deep, uid, done: () => (spy.mockRestore(), existsSync(deep) && chmodSync(deep, 0o755)) };
+    }
+
+    test('mot de passe annulé : l’élément reste entier avec sa fiche, tout le reste est vidé, message lisible', async () => {
+      const t = lockedTrash();
+      try {
+        const { d, asked } = deps(t.roots, { trashLocked: defaultTrashLocked, runRoot: async () => ({ trash: { ok: false, cancelled: true } }) });
+        const r = await cleanFamilies(['trash'], d);
+        expect(asked[0]!.detail).toContain('Corbeille — taille inconnue (une partie créée par root : mot de passe demandé)');
+        expect(r.done).toEqual([]);
+        expect(r.refused).toEqual([{ id: 'trash', reason: 'bolt : fichiers créés par root, mot de passe annulé (le reste est vidé)' }]);
+        expect(readdirSync(join(t.trash, 'files'))).toEqual(['bolt']);
+        expect(readdirSync(join(t.trash, 'files/bolt')).sort()).toEqual(['app.ts', 'node_modules']);
+        expect(readdirSync(join(t.trash, 'info'))).toEqual(['bolt.trashinfo']);
+      } finally {
+        t.done();
+      }
+    });
+
+    test('mot de passe donné : le vrai script finit le travail, dans le même passage que les autres familles', async () => {
+      const t = lockedTrash();
+      try {
+        let passes = 0;
+        const { d } = deps(t.roots, {
+          rootPresent: () => true,
+          runRoot: (req) => runDiskRoot({ actions: [], trash: req.trash }, async (_pkexec, args, o) => {
+            passes++;
+            expect(req.actions).toEqual(['journal']);
+            chmodSync(t.deep, 0o755); // ce que root peut faire
+            const p = spawnSync(args[0]!, args.slice(1), { stdio: [o.stdin!, 'pipe', 'pipe'], encoding: 'utf8', env: { PKEXEC_UID: String(t.uid) } });
+            return { code: p.status!, stdout: p.stdout, stderr: p.stderr };
+          }).then((r) => ({ ...r, journal: OK })),
+        });
+        const r = await cleanFamilies(['trash', 'journal'], d);
+        expect(r.refused).toEqual([]);
+        expect(r.done).toEqual(['journal', 'trash']);
+        expect(passes).toBe(1);
+        expect(readdirSync(join(t.trash, 'files'))).toEqual([]);
+        expect(readdirSync(join(t.trash, 'info'))).toEqual([]);
+      } finally {
+        t.done();
+      }
+    });
+
+    test('dossiers en lecture seule de l’utilisateur (cache Go…) : vidés sans administrateur', async () => {
+      const { home, roots } = fakeHome();
+      const ro = join(home, '.local/share/Trash/files/go/mod');
+      mkdirSync(ro, { recursive: true });
+      writeFileSync(join(ro, 'a.go'), 'x');
+      chmodSync(ro, 0o555);
+      chmodSync(join(ro, '..'), 0o555);
+      const calls: string[][] = [];
+      expect(await defaultTrashLocked(join(home, '.local/share/Trash/files'))).toBe(false);
+      const r = await cleanFamilies(['trash'], deps(roots, { runRoot: rootOk(calls) }).d);
+      expect(r.done).toEqual(['trash']);
+      expect(calls).toEqual([]);
+      expect(readdirSync(join(home, '.local/share/Trash/files'))).toEqual([]);
+    });
+
+    test('raison lisible : jamais « /proc/self/fd »', () => {
+      expect(removalReason(Object.assign(new Error("EACCES: permission denied, unlink '/proc/self/fd/129/.gitignore'"), { code: 'EACCES' }))).toMatch(/^contient des fichiers créés par un autre utilisateur/);
+      expect(removalReason(new Error('autre'))).toBe('autre');
+    });
+  });
+
+  test('place libérée : les sous-volumes btrfs d’un même disque ne comptent qu’une fois', () => {
+    const { home } = fakeHome();
+    const mi = `30 1 0:31 /@ / rw - btrfs /dev/nvme0n1p2 rw\n31 30 0:31 /@home ${join(home, '.cache')} rw - btrfs /dev/nvme0n1p2 rw\n32 30 8:1 / ${join(home, '.npm')} rw - ext4 /dev/sda1 rw\n`;
+    const paths = [home, join(home, '.cache/uv'), join(home, '.npm/_cacache'), join(home, 'absent')];
+    expect(onePerDisk(paths, () => mi)).toEqual([home, join(home, '.npm/_cacache')]);
+    expect(onePerDisk(paths, () => '')).toEqual([home]); // montages inconnus : par périphérique
+    expect(onePerDisk(paths, () => { throw new Error('illisible'); })).toEqual([home]);
   });
 
   test('root : gestionnaire de paquets en cours → refus, pkexec jamais lancé', async () => {
     const { roots } = fakeHome();
-    const calls: string[] = [];
+    const calls: string[][] = [];
     const { d } = deps(roots, {
-      runRoot: async (a) => (calls.push(a), { ok: true, cancelled: false }),
+      runRoot: rootOk(calls),
       rootPresent: () => true,
       procByName: (names) => (names.includes('pacman') ? { pid: 5, name: 'pacman' } : null),
     });
@@ -272,9 +365,9 @@ test('staticRefusal : lien symbolique visible dans la liste, sans parcourir les 
 
 test('root indisponible (pacman sans paccache) : refus avec la raison, pkexec jamais lancé', async () => {
   const { roots } = fakeHome();
-  const calls: string[] = [];
+  const calls: string[][] = [];
   const { d, asked } = deps(roots, {
-    runRoot: async (a) => (calls.push(a), { ok: true, cancelled: false }),
+    runRoot: rootOk(calls),
     rootPresent: () => true,
     rootUnavailable: (id) => (id === 'pkg-cache' ? 'indisponible : installer pacman-contrib (paccache)' : null),
   });
@@ -315,6 +408,17 @@ describe('revue de sécurité (reproductions)', () => {
     expect(existsSync(join(home, 'uv/src/main.py'))).toBe(true);
   });
 
+  test('cache vidé par son outil : rien à faire, pas « ne ressemble pas à un cache »', () => {
+    const home = realpathSync(mkdtempSync(join(homedir(), '.cache', 'pw-disk-vide-')));
+    try {
+      mkdirSync(join(home, '.cache/yay'), { recursive: true });
+      expect(staticRefusal('yay', { roots: familyRoots({}, home), mountinfo: () => '' })).toBeNull();
+      writeFileSync(join(home, '.cache/yay/notes.txt'), 'x');
+      expect(staticRefusal('yay', { roots: familyRoots({}, home), mountinfo: () => '' })).toMatch(/ne ressemble pas à un cache de yay/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   test('I1 (b) : dossier sans signature de l’outil (~/.cache/uv qui est un projet) : « ne ressemble pas à un cache de uv »', async () => {
     const { home, roots } = fakeHome();
     rmSync(join(home, '.cache/uv'), { recursive: true });
@@ -345,7 +449,7 @@ describe('revue de sécurité (reproductions)', () => {
     const seen: (boolean | undefined)[] = [];
     const { d } = deps(roots, {
       confirm: async () => (seen.push(p.noAsar), true),
-      runRoot: async () => (seen.push(p.noAsar), { ok: true, cancelled: false }),
+      runRoot: async () => (seen.push(p.noAsar), { journal: OK }),
       rootPresent: () => true,
     });
     const before = p.noAsar;

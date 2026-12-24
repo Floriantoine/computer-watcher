@@ -20,6 +20,8 @@
     "smoke": "electron-vite build && node scripts/smoke.mjs",
     "test:update": "electron-vite build && node scripts/update-e2e.mjs",
     "test:tmp-page": "electron-vite build && node scripts/tmp-page-e2e.mjs",
+    "test:packages": "electron-vite build && node scripts/packages-e2e.mjs",
+    "test:packages-session": "node scripts/packages-session-e2e.mjs",
     "test:disk-page": "electron-vite build && node scripts/disk-page-e2e.mjs",
     "test:earlyoom-upgrade": "electron-vite build && node scripts/earlyoom-upgrade-e2e.mjs",
     "test:appimage-rename": "electron-vite build && node scripts/appimage-e2e.mjs --rename",

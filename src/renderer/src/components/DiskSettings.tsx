@@ -23,7 +23,7 @@ export function DiskSettingsCard({ config, onSave }: { config: Config; onSave: (
       <Row
         label="Dossiers de projets"
         error={v.ok ? null : v.errors.roots ?? null}
-        help={`Un chemin par ligne ; node_modules et worktrees n’y sont cherchés que là. Vide : ${def?.roots.length ? def.roots.join(', ') : 'aucun projet dans l’historique'} (parents des projets vus).`}
+        help={`Un chemin par ligne ; « Mes projets », node_modules et worktrees ne sont cherchés que là (sans projet, la page Disque ne montre pas « Mes projets »). Vide : ${def?.roots.length ? def.roots.join(', ') : 'aucun projet dans l’historique'} (parents des projets vus).`}
       >
         {(id) => (
           <textarea id={id} data-testid="disk-roots-text" rows={4} value={form.rootsText} placeholder={def?.roots.join('\n') ?? ''} onChange={(e) => setForm({ ...form, rootsText: e.target.value })} />

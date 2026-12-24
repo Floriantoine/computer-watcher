@@ -5,7 +5,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFile
 import { join } from 'node:path';
 import { cleanEnv, systemBin } from '../childEnv';
 import {
-  browserVersionsToDrop, FAMILIES, familyPaths, JOURNAL_DIR, PKG_CACHE_DIRS, pacmanReclaimKB, isFamilyId,
+  browserVersionsToDrop, FAMILIES, familyPaths, installedNames, JOURNAL_DIR, PKG_CACHE_DIRS, pacmanReclaimKB, isFamilyId,
   type FamiliesFile, type FamilyMeasure, type FamilyRoots,
 } from './families';
 
@@ -67,6 +67,13 @@ const isRealDir = (p: string) => {
     return false;
   }
 };
+const isEmptyDir = (p: string) => {
+  try {
+    return lstatSync(p).isDirectory() && readdirSync(p).length === 0;
+  } catch {
+    return false;
+  }
+};
 const list = (p: string) => {
   try {
     return readdirSync(p);
@@ -101,6 +108,8 @@ export interface MeasureOptions {
   du?: DuFn;
   /** Caches de paquets présents (défaut : ceux de PKG_CACHE_DIRS qui existent). */
   pkgDirs?: string[];
+  /** Base locale de pacman : un dossier par paquet installé. */
+  pacmanLocal?: string;
   /** Taille des journaux ; null : famille omise (pas de journaux persistants). */
   journal?: (() => Promise<number | null>) | null;
   now?: () => number;
@@ -130,7 +139,14 @@ export async function measureFamilies(roots: FamilyRoots, o: MeasureOptions = {}
           }
         });
         const size = files.reduce((s, f) => s + f.sizeKB, 0);
-        out.push({ id: def.id, sizeKB: size, reclaimKB: files.some((f) => f.name.includes('.pkg.tar')) ? pacmanReclaimKB(files, 2) : size, at: now() });
+        if (!files.some((f) => f.name.includes('.pkg.tar'))) {
+          out.push({ id: def.id, sizeKB: size, reclaimKB: size, at: now() });
+          continue;
+        }
+        const installed = installedNames(list(o.pacmanLocal ?? '/var/lib/pacman/local'));
+        // base illisible : seul le défaut est proposé
+        const keeps = installed.size ? { installed: pacmanReclaimKB(files, 2, installed), one: pacmanReclaimKB(files, 1, installed) } : undefined;
+        out.push({ id: def.id, sizeKB: size, reclaimKB: pacmanReclaimKB(files, 2), at: now(), ...(keeps ? { keeps } : {}) });
         continue;
       }
       if (def.id === 'journal') {
@@ -141,7 +157,7 @@ export async function measureFamilies(roots: FamilyRoots, o: MeasureOptions = {}
         continue;
       }
       const paths = familyPaths(def.id, roots).filter(present);
-      if (!paths.length) continue;
+      if (!paths.length || (def.id !== 'trash' && paths.every(isEmptyDir))) continue;
       const size = await sum(paths);
       const reclaim = def.id === 'test-browsers' ? await sum(browserDropPaths(roots)) : size;
       out.push({ id: def.id, sizeKB: size, reclaimKB: reclaim, at: now() });
@@ -156,6 +172,8 @@ const isMeasure = (m: unknown): m is FamilyMeasure => {
   if (typeof m !== 'object' || m === null) return false;
   const x = m as Record<string, unknown>;
   const num = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+  const k = x.keeps as Record<string, unknown> | undefined;
+  if (k !== undefined && (typeof k !== 'object' || k === null || typeof k.installed !== 'number' || typeof k.one !== 'number')) return false;
   return isFamilyId(x.id) && num(x.sizeKB) && num(x.reclaimKB) && typeof x.at === 'number' && (x.error === undefined || typeof x.error === 'string');
 };
 

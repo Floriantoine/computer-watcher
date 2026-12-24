@@ -112,6 +112,13 @@ export async function ensureRecorderService(o: {
   restart?: boolean;
 }): Promise<'installed' | 'updated' | 'unchanged' | 'restarted' | 'removed' | 'absent'> {
   const exists = existsSync(o.path);
+  // Service abandonné par systemd (AppImage déplacée ou supprimée, 5 démarrages ratés) : tout démarrage est refusé pendant
+  // 5 min, même avec une unité corrigée, tant que son compteur n'est pas remis à zéro.
+  const start = async (args: string[]) => {
+    if ((await o.run(args)).ok) return;
+    await o.run(['reset-failed', UNIT_NAME]);
+    await o.run(args);
+  };
   if (!o.enabled) {
     if (!exists) return 'absent';
     await o.run(['disable', '--now', UNIT_NAME]);
@@ -122,19 +129,19 @@ export async function ensureRecorderService(o: {
   const content = recorderUnit(o.args);
   if (!exists && o.allowCreate === false) return 'absent';
   if (exists && readFileSync(o.path, 'utf8') === content) {
-    await o.run(['enable', '--now', UNIT_NAME]);
+    await start(['enable', '--now', UNIT_NAME]);
     if (!o.restart) return 'unchanged';
-    await o.run(['restart', UNIT_NAME]);
+    await start(['restart', UNIT_NAME]);
     return 'restarted';
   }
   mkdirSync(dirname(o.path), { recursive: true });
   writeFileSync(o.path, content);
   await o.run(['daemon-reload']);
   if (!exists) {
-    await o.run(['enable', '--now', UNIT_NAME]);
+    await start(['enable', '--now', UNIT_NAME]);
     return 'installed';
   }
   await o.run(['enable', UNIT_NAME]);
-  await o.run(['restart', UNIT_NAME]);
+  await start(['restart', UNIT_NAME]);
   return 'updated';
 }

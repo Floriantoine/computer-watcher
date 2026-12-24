@@ -1,9 +1,10 @@
 // src/core/alerts.ts — canaux des alertes (pop-up dans l'app, notification du bureau), textes, anti-spam. Pur, sans import Node.
 
 import { APP_DISPLAY_NAME } from './appName';
+import { updatesText } from './packages/updates';
 
 /** Types d'événements qui sont des alertes (les autres — gap, app_kill — n'en sont pas). */
-export const ALERT_TYPES = ['earlyoom_kill', 'leak', 'tmpfs', 'pressure', 'forecast', 'rule_action', 'rule_dry_run', 'disk_low'] as const;
+export const ALERT_TYPES = ['earlyoom_kill', 'leak', 'tmpfs', 'pressure', 'forecast', 'rule_action', 'rule_dry_run', 'disk_low', 'updates'] as const;
 export type AlertType = (typeof ALERT_TYPES)[number];
 export type AlertChannel = 'both' | 'popup' | 'none';
 export const ALERT_CHANNELS: readonly AlertChannel[] = ['both', 'popup', 'none'];
@@ -32,6 +33,7 @@ export const DEFAULT_ALERTS: AlertsConfig = {
     rule_action: 'both',
     rule_dry_run: 'popup',
     disk_low: 'both',
+    updates: 'both',
   },
   desktopMinIntervalMin: 5,
   seenUpTo: 0,
@@ -157,6 +159,8 @@ export function alertMessage(e: AlertEvent): { title: string; body: string } {
     case 'rule_action':
     case 'rule_dry_run':
       return ruleEventText(e.type, d);
+    case 'updates':
+      return updatesText(d);
     case 'disk_low': {
       const avail = Number(d.availKB);
       const size = Number(d.sizeKB);
@@ -207,6 +211,7 @@ export const DESKTOP_TITLES: Record<AlertType, string> = {
   rule_action: 'Règle exécutée',
   rule_dry_run: 'Règle simulée',
   disk_low: 'Disque presque plein',
+  updates: 'Mises à jour',
 };
 /** Longueur maximale du corps (caractères, avant échappement). */
 export const DESKTOP_BODY_MAX = 300;

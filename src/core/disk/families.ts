@@ -12,7 +12,7 @@ export type FamilyId =
 export interface FamilyDef {
   id: FamilyId;
   label: string;
-  badge: 'rebuild' | 'root' | 'keep-latest';
+  badge: 'rebuild' | 'root' | 'keep-latest' | 'final';
   root: boolean;
   /**
    * Outils propres à la famille : l'un d'eux en cours (par nom, /proc/<pid>/comm) → famille refusée. Les processus plus
@@ -33,7 +33,7 @@ export const FAMILIES: readonly FamilyDef[] = [
   { id: 'paru', label: 'Cache paru', badge: 'rebuild', root: false, processNames: ['paru', 'makepkg'] },
   { id: 'yay', label: 'Cache yay', badge: 'rebuild', root: false, processNames: ['yay', 'makepkg'] },
   { id: 'test-browsers', label: 'Navigateurs de test (anciennes versions)', badge: 'keep-latest', root: false, processNames: ['playwright', 'headless_shell'] },
-  { id: 'trash', label: 'Corbeille', badge: 'rebuild', root: false, processNames: [] },
+  { id: 'trash', label: 'Corbeille', badge: 'final', root: false, processNames: [] },
   { id: 'pkg-cache', label: 'Cache de paquets', badge: 'root', root: true, processNames: ['pacman', 'paru', 'yay', 'makepkg', 'apt', 'apt-get', 'dpkg'] },
   { id: 'journal', label: 'Journaux systemd', badge: 'root', root: true, processNames: [] },
   { id: 'app-spotify', label: 'Cache de Spotify', badge: 'rebuild', root: false, processNames: ['spotify'], app: true },
@@ -187,8 +187,27 @@ export function vercmp(a: string, b: string): number {
 
 const PKG = /^(.+)-([^-]+)-([^-]+)-([^-]+)\.pkg\.tar(?:\.[a-z0-9]+)?$/;
 
-/** Place libérée par `paccache -rk<keep>` : tout sauf les `keep` versions les plus récentes de chaque paquet (et arch). */
-export function pacmanReclaimKB(files: readonly { name: string; sizeKB: number }[], keep: number): number {
+/**
+ * Ce que le ménage garde du cache de pacman : deux versions de chaque paquet (défaut) ; pareil, sans rien des paquets
+ * désinstallés ; une seule version, sans rien des paquets désinstallés.
+ */
+export type PkgKeep = 'two' | 'installed' | 'one';
+export const PKG_KEEPS: readonly PkgKeep[] = ['two', 'installed', 'one'];
+export const isPkgKeep = (v: unknown): v is PkgKeep => typeof v === 'string' && (PKG_KEEPS as readonly string[]).includes(v);
+export const PKG_KEEP_TEXT: Record<PkgKeep, { label: string; detail: string }> = {
+  two: { label: 'Garder 2 versions de chaque paquet', detail: 'Si une mise à jour casse un paquet, tu peux revenir à sa version précédente.' },
+  installed: { label: '2 versions, sauf des paquets désinstallés', detail: 'Retire ce qui reste des paquets que tu as désinstallés. Le retour en arrière reste possible pour tous les autres.' },
+  one: { label: 'Garder 1 seule version', detail: 'Retire aussi les versions précédentes : si une mise à jour casse un paquet, tu ne pourras plus revenir en arrière depuis ce PC.' },
+};
+
+/** Noms des paquets installés, d'après les dossiers `nom-version-release` de la base locale de pacman. */
+export const installedNames = (entries: readonly string[]): Set<string> => new Set(entries.flatMap((e) => /^(.+)-[^-]+-[^-]+$/.exec(e)?.[1] ?? []));
+
+/**
+ * Place libérée par `paccache -rk<keep>` : tout sauf les `keep` versions les plus récentes de chaque paquet (et arch).
+ * `installed` donné : rien n'est gardé des paquets qui n'y sont pas (`paccache -ruk0` en plus).
+ */
+export function pacmanReclaimKB(files: readonly { name: string; sizeKB: number }[], keep: number, installed?: ReadonlySet<string>): number {
   const pkgs = new Map<string, Map<string, number>>();
   for (const f of files) {
     const m = PKG.exec(f.name.replace(/\.sig$/, ''));
@@ -200,14 +219,27 @@ export function pacmanReclaimKB(files: readonly { name: string; sizeKB: number }
     pkgs.set(key, versions);
   }
   let total = 0;
-  for (const versions of pkgs.values()) {
+  for (const [key, versions] of pkgs) {
     const sorted = [...versions].sort((a, b) => vercmp(b[0], a[0]));
-    for (const [, kb] of sorted.slice(keep)) total += kb;
+    for (const [, kb] of sorted.slice(installed && !installed.has(key.slice(0, key.indexOf('\u0000'))) ? 0 : keep)) total += kb;
   }
   return total;
 }
 
-export interface FamilyMeasure { id: FamilyId; sizeKB: number | null; reclaimKB: number | null; at: number; error?: string }
+export interface FamilyMeasure {
+  id: FamilyId; sizeKB: number | null; reclaimKB: number | null; at: number; error?: string;
+  /** Cache de pacman : place libérée en gardant moins que le défaut (`reclaimKB`). */
+  keeps?: Record<Exclude<PkgKeep, 'two'>, number>;
+}
+/** Mesure du cache de paquets pour le choix fait ; les autres familles sont rendues telles quelles. */
+export const withKeep = (m: FamilyMeasure, keep: PkgKeep): FamilyMeasure => (m.keeps && keep !== 'two' ? { ...m, reclaimKB: m.keeps[keep] } : m);
+/** Pourquoi une famille mesurée n'a rien à libérer. */
+export function nothingText(id: FamilyId): string {
+  if (id === 'pkg-cache') return 'Il ne reste que ce qui est gardé.';
+  if (id === 'journal') return 'Les 500 derniers Mo sont gardés, pour retrouver la cause d’une panne.';
+  if (id === 'test-browsers') return 'Il ne reste que la version la plus récente de chacun.';
+  return 'Déjà vide.';
+}
 export interface FamiliesFile { at: number; families: FamilyMeasure[] }
 
 /** Chemin normalisé (« . », « .. », « / » répétés ou final), sans accès au disque. */

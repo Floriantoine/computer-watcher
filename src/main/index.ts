@@ -21,7 +21,7 @@ import { APP_DISPLAY_NAME, APP_NAME } from '../core/appName';
 import { killRequest, planKill, sendSignals } from '../core/kill';
 import { compileProtection } from '../core/protection';
 import { formatAppEvent } from '../core/history/events';
-import { appEventsPath, dataDir, diskFamiliesPath, focusStatePath, forecastSnoozePath, rulesSimulationPath } from '../core/paths';
+import { appEventsPath, dataDir, diskFamiliesPath, diskScanPath, focusStatePath, forecastSnoozePath, rulesSimulationPath } from '../core/paths';
 import { readSimStatsFile } from '../core/rules/simulationFile';
 import { alertIdFromArgv } from '../core/alerts';
 import { ACTIVE_CPU_PERCENT } from '../core/history/queries';
@@ -49,6 +49,7 @@ import { userDataPath } from './userDataPath';
 import { defaultSystemctlSync, migrateEarly, ownAppImageExes, migrateLate, migrationState, realDirUser, realLegacyInstance, waitPidGone, type MigrateDeps } from './migrateName';
 import { migrationLines, type MigrationReport } from '../core/nameMigration';
 import { createAppImageBackend } from './appImageUpdate';
+import { createReloadGuard } from './crashReload';
 import { relaunchDetached, sanitizeAppImageEnv } from './relaunch';
 import { createPrefsStore, createReleasesApiBackend, createUpdateController, type UpdateBackend } from './updater';
 import { isReleaseUrl, RELEASES_API_URL, testFeedFromEnv, updateMode } from '../core/update';
@@ -65,19 +66,23 @@ import { confirmText, createSetAsideStore, createTmpCleaner, tmpCleanEvent, tmpR
 import { sharedScan, topTmpDirs } from './tmpUsage';
 import { isTmpCacheIds, tmpCachesEvent, type TmpCaches } from '../core/tmpCaches';
 import { emptyTmpCaches, measureTmpCaches, type CachesFs } from '../core/tmpCachesClean';
-import { createScanCache, scanHome } from './diskScan';
+import { createScanCache, readScanFile, scanHome, writeScanFile } from './diskScan';
 import { diskRootRunner, runDiskRoot } from './diskRoot';
-import { realProcByName, staticRefusal, type CleanDeps } from './diskClean';
-import { buildUnits, cleanDisk, diskCleanAllEvent, EMPTY_EXTRAS, type ExtrasState } from './diskCleanAll';
+import { defaultTrashLocked, realProcByName, staticRefusal, type CleanDeps } from './diskClean';
+import { buildUnits, cleanDisk, cleanPaths, diskCleanAllEvent, EMPTY_EXTRAS, type ExtrasState } from './diskCleanAll';
 import { createExtrasCache } from './diskExtrasCache';
 import { findProjectDirs, realProjectRoots, scanNodeModules, scanWorktrees } from './diskProjects';
 import { createGitRun } from './gitRun';
 import { listCacheDirs } from './diskCacheDirs';
 import { dockerRunner, dockerStatus } from './diskDocker';
 import { defaultProjectRoots } from '../core/disk/projects';
+import { registerPackagesIpc } from './packagesIpc';
 import { isDiskCleanRequest, requestFromFamilies, type DiskCleanAllResult, type ExtrasView } from '../core/disk/extras';
-import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, type FamiliesFile, type FamilyId } from '../core/disk/families';
+import { parseUserDirs } from '../core/disk/protect';
+import { createMine, mineEvent } from './diskMine';
+import { familyPaths, familyRoots, isFamilyId, isFamilyRequest, withKeep, type FamiliesFile, type FamilyId } from '../core/disk/families';
 import { partitionOf, watchedPartitions } from '../core/disk/partitions';
+import { flushFs } from './diskFlush';
 import { openInFileManager } from './diskOpen';
 import { defaultDu, measureFamilies, readFamiliesFile, writeFamiliesFile } from '../core/disk/measure';
 import { tmpFsStats } from './tmpFsStats';
@@ -485,6 +490,13 @@ function send(): void {
 const configState = (): ConfigState => ({ config, warning, invalid: protection.invalid, ...(ruleIssues.length ? { ruleIssues } : {}) });
 
 /** `shown` faux (`--hidden`) : fenêtre créée cachée, collecte suspendue ; placée ensuite (barre des tâches ou réduite). */
+const mayReload = createReloadGuard();
+
+/** Relancer ou désinstaller l'app pendant une mise à jour du système laisserait deux copies ouvertes, ou l'arrêterait en route. */
+function refuseWhilePackagesBusy(what: string): void {
+  if (packages.busy()) throw new Error(`Une mise à jour du système est en cours : attends qu’elle soit terminée pour ${what}.`);
+}
+
 function createWindow(shown = true): void {
   const win = new BrowserWindow({
     width: 1200,
@@ -585,6 +597,12 @@ function createWindow(shown = true): void {
     // Sous Wayland, une fenêtre réduite par l'app puis restaurée par le compositeur ne reçoit que `focus`.
     if (activity.hidden || slowed) resume();
   });
+  // processus d'affichage tué (mémoire saturée) ou planté : sans cela, la fenêtre reste vide jusqu'à ce qu'on quitte l'app
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (quitting || d.reason === 'clean-exit' || win.isDestroyed()) return;
+    console.error(`fenêtre: processus d'affichage perdu (${d.reason})`);
+    if (mayReload(Date.now())) win.webContents.reload();
+  });
   win.webContents.on('did-finish-load', () => {
     windowHidden = activity.hidden;
     push();
@@ -653,6 +671,8 @@ ipcMain.handle('config:set', (_e, next: unknown) => {
   if (valid.classify.detectPorts !== config.classify.detectPorts) portsAt = 0;
   const overridesChanged = JSON.stringify(valid.classify.overrides) !== JSON.stringify(config.classify.overrides);
   if (swapSettingsChanged(config, valid)) history.clearSwapCache();
+  const disk = (c: typeof config) => JSON.stringify([c.ui.diskProjectRoots, c.ui.diskInactiveDays]);
+  if (disk(valid) !== disk(config)) diskExtras.invalidate();
   config = valid;
   if (overridesChanged) overridesVersion++; // autre réglage : le cache de classement reste valable
   protection = compileProtection(config.protected, config.protectedProjects ?? []);
@@ -824,12 +844,28 @@ ipcMain.handle('tmp:emptyCaches', async (_e, ids: unknown) => {
     tmpCachesBusy = false;
   }
 });
-// Page Disque : parcours du dossier personnel (soleil) dans un processus enfant à basse priorité, gardé 10 min.
-const diskScans = createScanCache({ scan: (o, signal) => scanHome(homedir(), { ...o, signal }) });
-ipcMain.handle('disk:scan', (e, force: unknown) =>
-  diskScans.scan((kb) => {
+// Page Disque : parcours du dossier personnel (soleil) dans un processus enfant à basse priorité, gardé et corrigé.
+const diskScans = createScanCache({
+  scan: ({ dir, ...o }, signal) => scanHome(dir ?? homedir(), { ...o, signal }),
+  load: () => readScanFile(diskScanPath(data), homedir()),
+  save: (r) => {
+    diskMine.resized();
+    try {
+      mkdirSync(data, { recursive: true, mode: 0o700 });
+      writeScanFile(diskScanPath(data), r);
+    } catch (e) {
+      console.error('disque: parcours non gardé :', e);
+    }
+  },
+});
+/** Dernier arbre connu, montré en attendant `disk:scan`. */
+ipcMain.handle('disk:scan-kept', () => diskScans.kept());
+ipcMain.handle('disk:scan', (e, force: unknown) => {
+  if (force === true) diskMine.forget();
+  return diskScans.scan((kb) => {
     if (!e.sender.isDestroyed()) e.sender.send('disk:scan-progress', kb);
-  }, { force: force === true }));
+  }, { force: force === true });
+});
 /** Page quittée : le parcours en cours est annulé 30 s plus tard, sauf retour d'ici là. */
 ipcMain.handle('disk:scan-cancel', () => diskScans.leave());
 
@@ -881,8 +917,19 @@ ipcMain.handle('disk:families', async (_e, force: unknown) => {
   if (force === true || !f || !(age >= 0 && age < DISK_FAMILIES_MAX_AGE_MS)) return diskFamiliesView(await measureDiskFamilies());
   return diskFamiliesView(f);
 });
+/** Dernières bandes calculées : la page relit leur place libre toutes les 2 s, sans refaire le reste. */
+let diskBands: { mount: string; reclaimKB: number }[] | null = null;
+const withFree = (l: { mount: string; reclaimKB: number }[]) => l.flatMap((b) => {
+  try {
+    const st = statfsSync(b.mount);
+    return [{ ...b, sizeKB: Math.round((st.blocks * st.bsize) / 1024), availKB: Math.round((st.bavail * st.bsize) / 1024) }];
+  } catch {
+    return [];
+  }
+});
 /** Bandes de la page : chaque disque réel surveillé (statfs) et la place récupérable des familles qui s'y trouvent. */
-ipcMain.handle('disk:partitions', () => {
+ipcMain.handle('disk:partitions', (_e, freeOnly: unknown) => {
+  if (freeOnly === true && diskBands) return withFree(diskBands);
   const mi = diskMountinfo();
   const parts = watchedPartitions(mi, (m) => {
     try {
@@ -901,18 +948,19 @@ ipcMain.handle('disk:partitions', () => {
       return false;
     }
   });
-  return parts.flatMap((p) => {
-    try {
-      const st = statfsSync(p.mount);
-      const reclaimKB = fams.reduce((s, m) => (m.reclaimKB !== null && partitionOf(mi, familyPaths(m.id, roots)[0], parts)?.mount === p.mount ? s + m.reclaimKB : s), 0);
-      return [{ mount: p.mount, sizeKB: Math.round((st.blocks * st.bsize) / 1024), availKB: Math.round((st.bavail * st.bsize) / 1024), reclaimKB }];
-    } catch {
-      return [];
-    }
-  });
+  diskBands = parts.map((p) => ({
+    mount: p.mount, reclaimKB: fams.reduce((s, m) => (m.reclaimKB !== null && partitionOf(mi, familyPaths(m.id, roots)[0], parts)?.mount === p.mount ? s + m.reclaimKB : s), 0),
+  }));
+  return withFree(diskBands);
 });
 /** « Ouvrir dans le gestionnaire de fichiers » : dossier réel sous HOME seulement. */
 ipcMain.handle('disk:open', (_e, path: unknown) => openInFileManager(path, { home: homedir() }));
+const messageBox = async (opts: Electron.MessageBoxOptions): Promise<number> => {
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  return (parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts)).response;
+};
+// Page Paquets : mises à jour du système (dépôts, AUR, Flatpak), une seule authentification
+const packages = registerPackagesIpc({ ipcMain, data, env: process.env, packaged: app.isPackaged, window: () => mainWin, messageBox });
 /** Confirmation native du ménage : récapitulatif par famille, « Annuler » par défaut. */
 const confirmDiskClean = async (s: { message: string; detail: string }): Promise<boolean> => {
   const opts: Electron.MessageBoxOptions = {
@@ -926,7 +974,7 @@ const confirmDiskClean = async (s: { message: string; detail: string }): Promise
 // pkexec d'un script figé ; PROC_WATCH_DISK_ROOT_FAKE=1 (hors paquet seulement) : rien n'est lancé (bout en bout)
 const diskRoot = diskRootRunner(process.env, app.isPackaged);
 if (diskRoot.fake) console.error(`${APP_DISPLAY_NAME} : actions administrateur du disque simulées (PROC_WATCH_DISK_ROOT_FAKE)`);
-const diskRunRoot: CleanDeps['runRoot'] = (action) => runDiskRoot(action, diskRoot.run);
+const diskRunRoot: CleanDeps['runRoot'] = (req) => runDiskRoot(req, diskRoot.run);
 // Page Disque, lot 2 : projets (node_modules inactifs, worktrees fusionnés), dossiers inconnus de ~/.cache, Docker.
 // Dernière analyse gardée 10 min ; le ménage ne touche que ce qu'elle a trouvé (revérifié).
 const diskGit = createGitRun();
@@ -1004,6 +1052,46 @@ const scanDiskExtras = async (): Promise<{ view: ExtrasView; state: ExtrasState 
 const diskExtras = createExtrasCache(scanDiskExtras, { maxAgeMs: DISK_EXTRAS_MAX_AGE_MS, now: Date.now });
 ipcMain.handle('disk:extras', (_e, force: unknown) => diskExtras.get(force === true));
 ipcMain.handle('disk:project-roots-default', () => ({ home: homedir(), roots: diskDefaultRoots() }));
+// Page Disque : contenu d'un dossier par grosseur, projets, retrait d'un élément (corbeille par défaut)
+const diskMine = createMine({
+  roots: () => {
+    const r = diskRoots();
+    let dirs: string | null = null;
+    try {
+      dirs = readFileSync(join(r.configHome, 'user-dirs.dirs'), 'utf8');
+    } catch {
+      // absent : noms par défaut
+    }
+    return {
+      ...r, userDirs: [...parseUserDirs(dirs, r.home), ...diskProjectRoots().real],
+      own: [data, app.getPath('userData'), ...(process.env.APPIMAGE ? [process.env.APPIMAGE] : [])],
+    };
+  },
+  projectRoots: () => diskProjectRoots().real,
+  tree: () => diskScans.cached()?.tree ?? null,
+  du: defaultDu, git: diskGit, mountinfo: diskMountinfo, now: Date.now,
+  dirUser: (dir) => realDirUser(dir, { selfExes: ownAppImageExes() }),
+  confirm: async (q) => {
+    const buttons = ['Annuler', 'Mettre à la corbeille', ...(q.permanent ? ['Supprimer définitivement'] : [])];
+    const i = await messageBox({ type: 'warning', title: 'Disque', message: q.message, detail: q.detail, buttons, defaultId: 0, cancelId: 0, noLink: true });
+    return i === 1 ? 'trash' : i === 2 && q.permanent ? 'delete' : 'cancel';
+  },
+  removed: (e) => {
+    diskScans.moved(e.path, e.sizeKB, e.to === 'trash' ? join(diskRoots().dataHome, 'Trash', 'files') : undefined);
+    diskExtras.invalidate();
+    if (e.to === 'trash') void measureDiskFamilies();
+    else void flushFs(homedir());
+    try {
+      mkdirSync(data, { recursive: true });
+      appendFileSync(appEventsPath(data), formatAppEvent(mineEvent(e, Date.now())));
+    } catch (err) {
+      console.error('app event:', err);
+    }
+  },
+});
+ipcMain.handle('disk:list', (_e, path: unknown, all: unknown) => diskMine.list(path, all));
+ipcMain.handle('disk:projects', () => diskMine.projects());
+ipcMain.handle('disk:remove', (_e, path: unknown) => diskMine.remove(path));
 let diskCleaning = false;
 ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult> => {
   // tableau d'ids : requête du lot 1 (familles seulement) ; objet : requête complète (ids et clés, jamais de chemin à croire)
@@ -1012,12 +1100,12 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
   if (diskCleaning) throw new Error('un ménage est déjà en cours');
   diskCleaning = true;
   try {
-    const sizes = Object.fromEntries((readFamiliesFile(diskFamiliesPath(data))?.families ?? []).map((m) => [m.id, m.reclaimKB]));
+    const sizes = Object.fromEntries((readFamiliesFile(diskFamiliesPath(data))?.families ?? []).map((m) => [m.id, withKeep(m, req.pkgKeep ?? 'two').reclaimKB]));
     const dirUser = (dir: string) => realDirUser(dir, { selfExes: ownAppImageExes() });
     // ménage tenté (confirmé) : cartes et caches invalidés même si un élément a échoué en cours de suppression
     let attempted = false;
     const fam: CleanDeps = {
-      roots: diskRoots(), confirm: confirmDiskClean, sizes, mountinfo: diskMountinfo, runRoot: diskRunRoot, pathSizes: defaultDu,
+      roots: diskRoots(), confirm: confirmDiskClean, sizes, pkgKeep: req.pkgKeep, mountinfo: diskMountinfo, runRoot: diskRunRoot, trashLocked: defaultTrashLocked, pathSizes: defaultDu,
       // étape en cours (« Mesure des tailles… » sur le bouton)
       onPhase: (phase) => {
         if (phase === 'cleaning') attempted = true;
@@ -1025,6 +1113,7 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
       },
       dirUser,
       procByName: (names) => realProcByName(names),
+      flush: flushFs,
       statfs: (p) => {
         const st = statfsSync(p);
         return { availKB: Math.round((st.bavail * st.bsize) / 1024) };
@@ -1035,6 +1124,8 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
       roots: diskRoots(), projectRoots: diskProjectRoots().real, mountinfo: diskMountinfo, dirUser, git: diskGit, docker: diskDocker?.run ?? null,
       now: Date.now, days: config.ui.diskInactiveDays, seen: () => history.projectsLastSeen(), historyFrom: () => history.from(),
     });
+    // relevés avant : un dossier absent dès le départ ne fait rien relire
+    const paths = cleanPaths(req, diskRoots()).filter((p) => existsSync(p));
     const r = await cleanDisk(req, { fam, units });
     for (const id of req.families) diskLastRefusals.delete(id);
     for (const x of r.refused) if (isFamilyId(x.id)) diskLastRefusals.set(x.id, x.reason);
@@ -1048,7 +1139,8 @@ ipcMain.handle('disk:clean', async (e, raw: unknown): Promise<DiskCleanAllResult
       }
     }
     if (attempted) {
-      diskScans.clear();
+      diskScans.touched(paths);
+      diskMine.forget();
       diskExtras.invalidate();
       if (req.families.length) void measureDiskFamilies();
     }
@@ -1280,7 +1372,10 @@ ipcMain.handle('onboarding:finish', () => {
 });
 ipcMain.handle('onboarding:install', async () => {
   if (!appImage) throw new Error('Pas une AppImage : rien à installer (paquet .deb ou version de développement)');
-  return installAppImage({ source: appImage, roots, iconPng: appIcon });
+  const r = await installAppImage({ source: appImage, roots, iconPng: appIcon });
+  // le service vise la copie dès maintenant : l'original téléchargé peut être supprimé avant le prochain démarrage
+  await syncRecorder(false);
+  return r;
 });
 /**
  * Relance depuis la copie installée, puis quitte. La copie est d'abord revérifiée (fichier ordinaire, exécutable, même
@@ -1290,6 +1385,7 @@ ipcMain.handle('onboarding:install', async () => {
  */
 ipcMain.handle('onboarding:relaunch', async (_e, del: unknown): Promise<{ relaunched: boolean }> => {
   if (!appImage) throw new Error('Pas une AppImage : rien à relancer');
+  refuseWhilePackagesBusy('relancer l’app');
   const [src, copy] = await Promise.all([hashNoFollow(appImage), hashNoFollow(paths.appImage).catch(() => null)]);
   if (!copy) throw new Error(`Copie introuvable ou pas un fichier ordinaire : ${paths.appImage} (installer d'abord)`);
   if (copy.sha256 !== src.sha256) throw new Error(`${paths.appImage} ne correspond pas à l’AppImage lancée : réinstaller`);
@@ -1393,6 +1489,7 @@ ipcMain.handle('migration:retry', async (): Promise<{ report: MigrationReport; r
   const now = currentMigration();
   const early = now.status === 'deferred' || !now.done.includes('stop-legacy-service') && !now.skipped['stop-legacy-service'] || !now.done.includes('move-dirs');
   if (early) {
+    refuseWhilePackagesBusy('relancer l’app');
     quitting = true;
     // la nouvelle instance attend que celle-ci ait réellement quitté avant de toucher aux dossiers
     process.env.PROC_WATCH_WAIT_PID = String(process.pid);
@@ -1495,6 +1592,7 @@ ipcMain.handle('uninstall:plan', (_e, o: unknown) => {
 /** Le main refait le plan (jamais de chemins venus du renderer), le montre dans une confirmation native, puis l'exécute. */
 ipcMain.handle('uninstall:run', async (_e, o: unknown) => {
   if (!isUninstallOptions(o)) throw new Error('Requête invalide');
+  refuseWhilePackagesBusy('désinstaller l’app');
   const plan = uninstallPlan(roots, o, ownedWrapParts(wrapDeps()));
   const s = uninstallSummary(plan, { deb: isDeb(), deskRoot: deskRoot.read().files !== 'absent' });
   if (!(await confirmNative({ title: `Désinstaller ${APP_DISPLAY_NAME}`, message: s.message, detail: s.detail, confirm: 'Désinstaller' }))) return { cancelled: true as const };
@@ -1586,6 +1684,8 @@ function showWindow(): void {
     createWindow();
     return;
   }
+  // page morte et limite de rechargements atteinte : demandée par l'utilisateur, elle est rechargée quand même
+  if (mainWin.webContents.isCrashed()) mainWin.webContents.reload();
   if (mainWin.isMinimized()) mainWin.restore();
   mainWin.show();
   mainWin.focus();
@@ -1600,10 +1700,25 @@ function openFree(): void {
 // Icône dans la barre des tâches : seulement si le bureau a une zone de notification (StatusNotifierWatcher), sinon
 // fermer la fenêtre quitte comme avant.
 let quitting = false;
+let quitDuringUpdate = false;
 let trayCtl: TrayController | null = null;
 let traySyncing: Promise<void> = Promise.resolve();
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
   quitting = true;
+  if (!packages.busy() || quitDuringUpdate) return;
+  // une installation commencée irait à son terme sans l'app, mais l'AUR et Flatpak s'arrêteraient en route
+  e.preventDefault();
+  quitting = false;
+  void messageBox({
+    type: 'warning', title: 'Mises à jour', message: 'Une mise à jour du système est en cours.',
+    detail: 'Quitter arrête ce qui peut l’être sans risque. Une installation déjà commencée se termine d’elle-même en arrière-plan.',
+    buttons: ['Continuer la mise à jour', 'Quitter quand même'], defaultId: 0, cancelId: 0, noLink: true,
+  }).then((r) => {
+    if (r !== 1) return;
+    quitDuringUpdate = true;
+    packages.cancel();
+    app.quit();
+  });
 });
 
 async function doSyncTray(): Promise<void> {
@@ -1680,6 +1795,15 @@ const loadUpdateBackend = (): Promise<UpdateBackend> =>
           appImage: ownImage!,
           // I-C : relance par nous, détachée, environnement nettoyé (jamais par electron-updater), puis sortie
           restart: (target) => {
+            // la nouvelle version est déjà en place : elle servira au prochain lancement
+            if (packages.busy()) {
+              void messageBox({
+                type: 'info', title: APP_DISPLAY_NAME, message: 'Nouvelle version installée.',
+                detail: `Une mise à jour du système est en cours : l’app n’est pas redémarrée maintenant. Une fois la mise à jour terminée, quitte ${APP_DISPLAY_NAME} et rouvre-le.`,
+                buttons: ['OK'], noLink: true,
+              });
+              return;
+            }
             quitting = true;
             relaunchDetached({
               ...relaunchHooks(),

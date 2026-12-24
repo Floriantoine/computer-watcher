@@ -1207,8 +1207,26 @@ button.primary:hover:not(:disabled) { background: rgba(124, 92, 255, 0.32); bord
 .disk-bar > div { display: flex; align-items: center; padding: 0 8px; font-size: 11px; white-space: nowrap; overflow: hidden; min-width: 0; }
 .disk-bar .used { background: linear-gradient(90deg, #7c5cff, #9b6cff); color: #fff; }
 .disk-bar .free { background: var(--surface-3); color: var(--muted); }
-.disk-main { display: grid; grid-template-columns: minmax(340px, auto) minmax(0, 1fr); gap: 12px; margin: 0 var(--gutter); align-items: start; }
+.disk-main { display: grid; grid-template-columns: minmax(400px, 2fr) minmax(0, 3fr); gap: 12px; margin: 0 var(--gutter); align-items: start; }
 .disk-main .chart-panel { margin: 0; min-width: 0; }
+.disk-left { display: grid; gap: 12px; min-width: 0; }
+.size-list { list-style: none; margin: 0; padding: 0; }
+.size-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) 64px 62px 26px; align-items: center; gap: 9px; min-height: 32px; padding: 3px 2px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.size-row:last-child { border-bottom: none; }
+.size-row > svg { color: var(--label); }
+.size-row .name { min-width: 0; }
+.size-row .name > :first-child { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.size-row small { display: block; font-size: 10.5px; line-height: 1.4; color: var(--muted); }
+.size-row small.warn { color: var(--amber); }
+.size-row .size { text-align: right; font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.size-bar { height: 5px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+.size-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #7c5cff, #9b6cff); }
+.size-row .trash { width: 26px; height: 24px; padding: 0; justify-content: center; border: none; background: none; color: var(--muted); }
+.size-row .trash:hover:not(:disabled) { color: var(--danger); background: rgba(255, 92, 138, 0.1); }
+.size-row .lock { display: flex; justify-content: center; color: var(--border-hover); }
+.size-row.rest { color: var(--muted); }
+.size-row.rest button, .size-all { color: #c39cff; text-align: left; font-size: 12px; }
+.size-all { margin-top: 8px; }
 .disk-sun-panel .chart-panel-head { gap: 10px; }
 .crumb { font-family: var(--font-mono); font-size: 11.5px; color: #c39cff; display: flex; flex-wrap: wrap; min-width: 0; }
 .crumb .sep { color: var(--muted); margin: 0 4px; }
@@ -1246,10 +1264,14 @@ button.primary:hover:not(:disabled) { background: rgba(124, 92, 255, 0.32); bord
 .disk-family .reclaim { grid-area: r; text-align: right; font-size: 11.5px; color: var(--success); min-width: 110px; }
 .disk-family .when { grid-area: w; font-size: 10.5px; color: var(--muted); }
 .disk-family .why { grid-column: 2 / -1; font-size: 11px; color: var(--amber); }
+.disk-family .reclaim.none { color: var(--muted); }
+.disk-family .note { grid-column: 2 / -1; font-size: 11px; line-height: 1.45; color: var(--text-2); }
+.disk-family .keep { grid-column: 2 / -1; justify-self: start; max-width: 100%; margin: 4px 0 2px; font-size: 11.5px; }
 .disk-family.on { background: rgba(255, 92, 138, 0.05); }
 .disk-family .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .disk-badge { flex: none; font-size: 10px; padding: 0 7px; border-radius: 99px; white-space: nowrap; color: #8fe3b0; background: rgba(80, 220, 140, 0.1); border: 1px solid rgba(80, 220, 140, 0.28); }
 .disk-badge.root { color: #ffb35c; background: rgba(255, 160, 60, 0.1); border-color: rgba(255, 160, 60, 0.3); }
+.disk-badge.final { color: #ff9db8; background: rgba(255, 92, 138, 0.1); border-color: rgba(255, 92, 138, 0.3); }
 .disk-badge.keep-latest { color: #9fd0ff; background: rgba(92, 200, 255, 0.1); border-color: rgba(92, 200, 255, 0.3); }
 .disk-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .disk-foot button.danger { font-weight: 600; }

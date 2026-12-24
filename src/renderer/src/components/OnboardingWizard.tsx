@@ -54,7 +54,7 @@ export function OnboardingWizard({ info, onClose, onToast }: {
   // 1. Installer
   const [installed, setInstalled] = useState<InstallOutcome | null>(null);
   const [deleteOriginal, setDeleteOriginal] = useState(false);
-  // 2. Démarrage avec la session (coché par défaut)
+  // 2. Démarrage avec la session (coché par défaut au premier lancement ; rouvert depuis les Réglages : l'état actuel)
   const [autoOn, setAutoOn] = useState(true);
   const [autoTarget, setAutoTarget] = useState<string | null | undefined>(undefined);
   // 3. Historique
@@ -63,7 +63,13 @@ export function OnboardingWizard({ info, onClose, onToast }: {
   const [eo, setEo] = useState<EarlyoomStatus | null>(null);
 
   useEffect(() => {
-    window.procWatch.autostart.get().then((a) => setAutoTarget(a.target), () => setAutoTarget(null));
+    window.procWatch.autostart.get().then(
+      (a) => {
+        setAutoTarget(a.target);
+        if (!info.open) setAutoOn(a.enabled);
+      },
+      () => setAutoTarget(null),
+    );
     window.procWatch.recorder.status().then(setRec, () => {});
     window.procWatch.earlyoom.status().then(setEo, () => {});
   }, []);

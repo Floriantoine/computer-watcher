@@ -90,7 +90,7 @@ function ours() {
         mine = readFileSync(`/proc/${e}/environ`, 'utf8').split('\0').includes(`HOME=${home}`);
       } catch {}
       const cmd = (() => { try { return readFileSync(`/proc/${e}/cmdline`, 'utf8').split('\0')[0]; } catch { return ''; } })();
-      all.push({ pid: Number(e), ppid, mine, exe: (() => { try { return readlinkSync(`/proc/${e}/exe`); } catch { return cmd || '?'; } })() });
+      all.push({ pid: Number(e), ppid, mine, cmd, exe: (() => { try { return readlinkSync(`/proc/${e}/exe`); } catch { return cmd || '?'; } })() });
     } catch {}
   }
   const set = new Set(all.filter((p) => p.mine).map((p) => p.pid));
@@ -109,7 +109,7 @@ function ours() {
     const m = /^(\/tmp\/\.mount_comput[^/]+)\//.exec(p.exe);
     if (m && !preMounts.has(m[1])) set.add(p.pid);
   }
-  return all.filter((p) => set.has(p.pid)).map(({ pid, exe }) => ({ pid, exe }));
+  return all.filter((p) => set.has(p.pid)).map(({ pid, exe, cmd }) => ({ pid, exe, cmd }));
 }
 async function killOurs() {
   for (let i = 0; i < 50; i++) {
@@ -141,6 +141,8 @@ const mountOf = (app) => app.evaluate(() => process.getBuiltinModule('fs').readF
 const stubDialogs = (app) => app.evaluate(({ dialog }) => {
   dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); // le test consent à la place de l'utilisateur
 });
+/** Runtime de la copie installée ; AppImageLauncher (binfmt) le lance depuis la mémoire : reconnu à sa ligne de commande. */
+const isRuntime = (p) => p.exe === copy || (p.exe === '/memfd:runtime (deleted)' && p.cmd === copy);
 const exited = (app) => new Promise((r) => app.process().once('exit', r));
 
 try {
@@ -179,9 +181,9 @@ try {
     ok(deleted, 'B. copie relancée : fichier téléchargé supprimé par l’accord');
     const relaunched = ours();
     report.relaunched = relaunched;
-    ok(relaunched.some((p) => p.exe === copy) && relaunched.some((p) => p.exe.includes('/.mount_comput')), 'B. la copie relancée tourne (runtime = la copie, app sous son montage)');
+    ok(relaunched.some(isRuntime) && relaunched.some((p) => p.exe.includes('/.mount_comput')), 'B. la copie relancée tourne (runtime = la copie, app sous son montage)');
     // I-A : la copie relancée ne reçoit rien qui pointe dans le montage /tmp de l'AppImage qui quitte
-    const rt = relaunched.find((p) => p.exe === copy);
+    const rt = relaunched.find(isRuntime);
     const rtEnv = rt ? readFileSync(`/proc/${rt.pid}/environ`, 'utf8') : '';
     ok(!!rt && !rtEnv.includes('/tmp/.mount_'), 'B. environnement de la copie relancée : aucune entrée sous /tmp/.mount_ (PATH, LD_LIBRARY_PATH…)');
     ok(rtEnv.split('\0').includes('PROC_WATCH_RELAUNCH=1'), 'B. relance marquée PROC_WATCH_RELAUNCH=1 (nouveaux essais du verrou)');
@@ -224,11 +226,12 @@ try {
     const replaced = await waitFor(() => existsSync(copy) && statSync(copy).size > 0 && sha(copy) === sha(V011), 60000);
     ok(replaced, 'C. la copie de $HOME/Applications est remplacée par la 0.1.1, sur place');
     ok(sha(copy) !== before, 'C. contenu changé');
-    ok(readdirSync(join(home, 'Applications')).join(',') === 'computer-watcher.AppImage', `C. un seul fichier dans Applications (${readdirSync(join(home, 'Applications')).join(',')})`);
+    const inApps = readdirSync(join(home, 'Applications')).filter((f) => f !== '.trash'); // dossier vide d'AppImageLauncher
+    ok(inApps.join(',') === 'computer-watcher.AppImage', `C. un seul fichier dans Applications (${inApps.join(',')})`);
     ok(readdirSync(dl).length === 0, 'C. rien dans Téléchargements');
     // I-C : la version mise à jour est relancée par l'app, environnement sans l'ancien montage /tmp
     let up = null;
-    await waitFor(() => (up = ours().find((p) => p.exe === copy)), 30000);
+    await waitFor(() => (up = ours().find(isRuntime)), 30000);
     const upEnv = up ? readFileSync(`/proc/${up.pid}/environ`, 'utf8') : '';
     ok(!!up, 'C. version mise à jour relancée (runtime = la copie)');
     ok(!!up && !upEnv.includes('/tmp/.mount_'), 'C. environnement de la version mise à jour : aucune entrée sous /tmp/.mount_');

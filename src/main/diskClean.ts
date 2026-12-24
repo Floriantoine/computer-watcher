@@ -3,13 +3,15 @@
 // existence, type, jamais de lien, même disque que le dossier personnel, aucun point de montage dessous, personne ne
 // l'utilise (cwd, fd ou mmap d'un processus de l'utilisateur ; outil de la famille en cours). Suppression par descripteurs
 // (safeFs : O_NOFOLLOW, jamais de lien suivi ni de montage traversé). Familles root : script figé via pkexec (diskRoot.ts).
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { closeSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { appProfileDirs, cacheSignature, familyDef, familyPaths, familyRootRefusal, isFamilyRequest, profileOverlapRefusal, toolName, JOURNAL_DIR, PKG_CACHE_DIRS, usedByText, type FamilyId, type FamilyRoots } from '../core/disk/families';
+import { appProfileDirs, cacheSignature, familyDef, familyPaths, familyRootRefusal, isFamilyRequest, profileOverlapRefusal, toolName, JOURNAL_DIR, PKG_CACHE_DIRS, PKG_KEEP_TEXT, usedByText, type FamilyId, type FamilyRoots, type PkgKeep } from '../core/disk/families';
 import { browserDropPaths } from '../core/disk/measure';
 import type { DiskCleanEvent } from '../core/history/events';
-import { rootUnavailable, type RootAction } from './diskRoot';
-import { listDirSafe, mountPointsOf, removeTreeSafe } from './safeFs';
+import { parseMountinfo } from '../core/mountinfo';
+import { rootUnavailable, type RootAction, type RootRequest, type RootResults } from './diskRoot';
+import { listDirSafe, LockedTreeError, mountPointsOf, openDirSafe, removeTreeSafe } from './safeFs';
 
 export type { RootAction };
 export interface Holder { pid: number; name: string }
@@ -29,9 +31,16 @@ export interface CleanDeps {
   /** Processus de l'utilisateur dont le nom (comm) est dans la liste. */
   procByName(names: readonly string[]): Holder | null;
   statfs(p: string): { availKB: number };
-  runRoot(action: RootAction): Promise<{ ok: boolean; cancelled: boolean; error?: string }>;
+  /** Fait valider les suppressions par le système de fichiers, pour que `statfs` dise vrai tout de suite (flushFs). */
+  flush?(p: string): Promise<void>;
+  /** Tout ce qui a besoin de l'administrateur, en un seul appel (un seul mot de passe). */
+  runRoot(req: RootRequest): Promise<RootResults>;
+  /** La corbeille contient des fichiers que l'utilisateur ne peut pas supprimer (annoncé dans la confirmation). */
+  trashLocked?(dir: string): Promise<boolean>;
   /** Contenu de /proc/self/mountinfo. */
   mountinfo(): string;
+  /** Versions gardées dans le cache de pacman (défaut : deux). */
+  pkgKeep?: PkgKeep;
   /** Place libérée estimée par famille (dernière mesure), pour la confirmation. */
   sizes?: Partial<Record<FamilyId, number | null>>;
   /** Famille root présente sur ce système (défaut : son dossier existe). */
@@ -164,12 +173,13 @@ function checkFamily(id: FamilyId, homeDev: number, d: CleanDeps): string | null
     const profile = profileOverlapRefusal(id, d.roots, realOr);
     if (profile) return profile;
     const paths = familyPaths(id, d.roots);
-    if (!paths.some(exists)) return 'absent';
+    // un cache vide n'a plus la signature de son outil : rien à y faire, pas une anomalie
+    if (!paths.some((p) => exists(p) && (id === 'trash' || lsReal(p)?.length !== 0))) return 'absent';
     for (const p of paths) {
       const why = checkPath(p, homeDev, d);
       if (why) return why;
       // signature de l'outil (lecture des noms seulement ; checkPath a écarté liens et autres disques)
-      if (exists(p) && !cacheSignature(id, p, lsReal)) return `ne ressemble pas à un cache de ${toolName[id]}`;
+      if (exists(p) && lsReal(p)?.length !== 0 && !cacheSignature(id, p, lsReal)) return `ne ressemble pas à un cache de ${toolName[id]}`;
     }
     // caches d'applis : l'appli tourne si un processus utilise son profil (cwd, fichier ouvert, bibliothèque projetée)
     for (const dir of appProfileDirs(id, d.roots)) {
@@ -182,7 +192,56 @@ function checkFamily(id: FamilyId, homeDev: number, d: CleanDeps): string | null
   return busy ? usedByText(busy) : null;
 }
 
-/** Supprime une famille hors root (déjà revérifiée) ; lève en cas d'échec (une partie a pu être supprimée). */
+/** Raison lisible d'un échec de suppression : jamais le chemin interne `/proc/self/fd/…`. */
+export function removalReason(e: unknown): string {
+  const c = (e as NodeJS.ErrnoException)?.code;
+  return c === 'EACCES' || c === 'EPERM' ? 'contient des fichiers créés par un autre utilisateur (souvent root)' : (e as Error).message;
+}
+
+/** Dossier d'un autre utilisateur, non modifiable, quelque part dans `dir` : la première trouvaille suffit. Échec : faux. */
+export const defaultTrashLocked = (dir: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    execFile('/usr/bin/find', [dir, '-xdev', '-type', 'd', '!', '-user', String(process.getuid!()), '!', '-writable', '-print', '-quit'],
+      { timeout: 20_000, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } }, (_err, out) => resolve(String(out).trim() !== ''));
+  });
+
+const trashDirs = (r: FamilyRoots) => familyPaths('trash', r) as [files: string, info: string];
+const listed = (names: readonly string[]) => names.slice(0, 3).join(', ') + (names.length > 3 ? ` et ${names.length - 3} autre${names.length > 4 ? 's' : ''}` : '');
+
+/**
+ * Vide la corbeille élément par élément (les dossiers `files` et `info` restent) : un élément qui résiste n'arrête pas les
+ * autres et garde sa fiche `.trashinfo`, donc reste restaurable. `locked` : fichiers d'un autre utilisateur, laissés intacts.
+ */
+function emptyTrash(d: CleanDeps): { locked: string[]; failed: { name: string; why: string }[] } {
+  const mountinfo = d.mountinfo();
+  const [files, info] = trashDirs(d.roots);
+  const root = rootOf(d.roots, files);
+  const locked: string[] = [];
+  const failed: { name: string; why: string }[] = [];
+  for (const name of listDirSafe([root], files)) {
+    try {
+      removeTreeSafe([root], join(files, name), { mountinfo, allowTopLink: true, ownerUid: process.getuid!() });
+    } catch (e) {
+      const c = (e as NodeJS.ErrnoException).code;
+      if (e instanceof LockedTreeError || c === 'EACCES' || c === 'EPERM') locked.push(name);
+      else failed.push({ name, why: (e as Error).message });
+    }
+  }
+  const kept = new Set([...locked, ...failed.map((f) => f.name)].map((n) => `${n}.trashinfo`));
+  for (const name of listDirSafe([root], info)) if (!kept.has(name)) removeTreeSafe([root], join(info, name), { mountinfo, allowTopLink: true });
+  return { locked, failed };
+}
+
+/** Après le passage administrateur : fiches des éléments partis retirées ; renvoie ceux qui restent. */
+function forgetTrashed(names: readonly string[], d: CleanDeps): string[] {
+  const [files, info] = trashDirs(d.roots);
+  const root = rootOf(d.roots, files);
+  const left = new Set(listDirSafe([root], files));
+  for (const n of names) if (!left.has(n)) removeTreeSafe([root], join(info, `${n}.trashinfo`), { mountinfo: d.mountinfo(), allowTopLink: true });
+  return names.filter((n) => left.has(n));
+}
+
+/** Supprime une famille hors root et hors corbeille (déjà revérifiée) ; lève en cas d'échec (une partie a pu être supprimée). */
 function removeFamily(id: FamilyId, d: CleanDeps): void {
   const mountinfo = d.mountinfo();
   const r = d.roots;
@@ -191,32 +250,38 @@ function removeFamily(id: FamilyId, d: CleanDeps): void {
     for (const p of browserDropPaths(r)) removeTreeSafe([rootOf(r, p)], p, { mountinfo });
     return;
   }
-  if (id === 'trash') {
-    // contenu de files et info, élément par élément ; les dossiers restent
-    for (const dir of familyPaths('trash', r)) {
-      const root = rootOf(r, dir);
-      for (const name of listDirSafe([root], dir)) removeTreeSafe([root], join(dir, name), { mountinfo, allowTopLink: true });
-    }
-    return;
-  }
   for (const p of familyPaths(id, r)) removeTreeSafe([rootOf(r, p)], p, { mountinfo });
 }
 
-/** Points où mesurer le libre (un par périphérique) : le dossier personnel et les dossiers des familles root. */
-export function statfsPoints(ids: readonly FamilyId[], r: FamilyRoots): string[] {
-  const byDev = new Map<number, string>();
-  const add = (p: string) => {
+/**
+ * Un point de mesure par disque réel. Les sous-volumes btrfs ont chacun leur `dev` mais partagent la même place libre : les
+ * compter séparément multiplierait la place libérée. Montage inconnu de mountinfo : par `dev`.
+ */
+export function onePerDisk(paths: readonly string[], mountinfo: () => string): string[] {
+  let mounts: ReturnType<typeof parseMountinfo> = [];
+  try {
+    mounts = parseMountinfo(mountinfo());
+  } catch {
+    // illisible : par `dev`
+  }
+  const seen = new Map<string, string>();
+  for (const p of paths) {
+    let key: string;
     try {
-      const dev = lstatSync(p).dev;
-      if (!byDev.has(dev)) byDev.set(dev, p);
+      key = `dev:${lstatSync(p).dev}`;
     } catch {
-      // absent
+      continue; // absent
     }
-  };
-  add(r.home);
-  for (const id of ids) if (familyDef(id).root) familyPaths(id, r).forEach(add);
-  return [...byDev.values()];
+    const real = realOr(p);
+    const host = mounts.filter((m) => isUnder(real, m.mount)).sort((a, b) => b.mount.length - a.mount.length)[0];
+    if (host) key = host.source.startsWith('/dev/') ? host.source : host.majmin;
+    if (!seen.has(key)) seen.set(key, p);
+  }
+  return [...seen.values()];
 }
+
+/** Dossiers dont le libre peut changer : le dossier personnel et ceux des familles root. */
+export const statfsPoints = (ids: readonly FamilyId[], r: FamilyRoots): string[] => [r.home, ...ids.filter((id) => familyDef(id).root).flatMap((id) => familyPaths(id, r))];
 
 export interface PreparedFamilies {
   ok: FamilyId[];
@@ -225,6 +290,8 @@ export interface PreparedFamilies {
   targets: Map<FamilyId, { path: string; contents?: true }[]>;
   pathKB: Map<string, number>;
   timedOut: boolean;
+  /** Une partie de la corbeille demande l'administrateur. */
+  trashLocked: boolean;
 }
 
 /** Vérifications avant la confirmation et taille de chaque chemin (plafonnée) ; lève si la requête est invalide. */
@@ -242,8 +309,9 @@ export async function prepareFamilies(ids: readonly FamilyId[], d: CleanDeps): P
   const targets = new Map(ok.filter((id) => !familyDef(id).root).map((id) => [id, targetsOf(id, d.roots)] as const));
   let pathKB = new Map<string, number>();
   let timedOut = false;
+  if (ok.length && d.pathSizes) d.onPhase?.('measuring');
+  const locking = ok.includes('trash') && d.trashLocked ? d.trashLocked(trashDirs(d.roots)[0]).catch(() => false) : Promise.resolve(false);
   if (ok.length && d.pathSizes) {
-    d.onPhase?.('measuring');
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<'late'>((res) => (timer = setTimeout(() => res('late'), d.sizeTimeoutMs ?? SIZE_TIMEOUT_MS)));
     try {
@@ -256,39 +324,41 @@ export async function prepareFamilies(ids: readonly FamilyId[], d: CleanDeps): P
       clearTimeout(timer);
     }
   }
-  return { ok, refused, homeDev, targets, pathKB, timedOut };
+  return { ok, refused, homeDev, targets, pathKB, timedOut, trashLocked: await locking };
 }
 
 /** Lignes de la confirmation pour les familles retenues : libellé, taille, chemins réels avec leur taille. */
-export function familyLines(p: PreparedFamilies, sizes: CleanDeps['sizes']): string[] {
+export function familyLines(p: PreparedFamilies, sizes: CleanDeps['sizes'], keep: PkgKeep = 'two'): string[] {
   return p.ok.map((id) => {
     const def = familyDef(id);
     const s = sizes?.[id];
-    const head = `• ${def.label} — ${typeof s === 'number' ? `≈ ${fmtKB(s)}` : 'taille inconnue'}${def.root ? ' (administrateur : mot de passe demandé)' : ''}`;
+    const head = `• ${def.label} — ${typeof s === 'number' ? `≈ ${fmtKB(s)}` : 'taille inconnue'}${def.root ? ' (administrateur : mot de passe demandé)' : id === 'trash' && p.trashLocked ? ' (une partie créée par root : mot de passe demandé)' : ''}`;
     const paths = (p.targets.get(id) ?? []).map((t) => {
       const kb = p.pathKB.get(t.path);
       const unknown = p.timedOut ? 'taille inconnue (mesure trop longue)' : 'taille inconnue';
       return `    ${t.contents ? 'contenu de ' : ''}${realOr(t.path)} (${kb === undefined ? unknown : fmtKB(kb)})`;
     });
-    return [head, ...paths].join('\n');
+    return [head, ...(id === 'pkg-cache' && keep !== 'two' ? [`    ${PKG_KEEP_TEXT[keep].label}. ${PKG_KEEP_TEXT[keep].detail}`] : []), ...paths].join('\n');
   });
 }
 
-function confirmSummary(p: PreparedFamilies, sizes: CleanDeps['sizes']): { message: string; detail: string } {
+function confirmSummary(p: PreparedFamilies, { sizes, pkgKeep }: Pick<CleanDeps, 'sizes' | 'pkgKeep'>): { message: string; detail: string } {
   const known = p.ok.map((id) => sizes?.[id]).filter((v): v is number => typeof v === 'number');
   const total = known.reduce((s, v) => s + v, 0);
   const n = p.ok.length;
   const message = known.length ? `Libérer ≈ ${fmtKB(total)} ?` : `Libérer l’espace de ${n} famille${n > 1 ? 's' : ''} ?`;
-  const lines = familyLines(p, sizes);
+  const lines = familyLines(p, sizes, pkgKeep);
   for (const r of p.refused) lines.push(`Refusé : ${familyDef(r.id).label} — ${r.reason}`);
   lines.push('', 'C’est définitif : la corbeille ne libérerait rien.');
   return { message, detail: lines.join('\n') };
 }
 
-/** Exécution après la confirmation : hors root d'abord, puis root ; chaque famille revérifiée juste avant. */
+/** Exécution après la confirmation : hors root d'abord, puis tout ce qui est root en un seul passage ; chaque famille revérifiée juste avant. */
 export async function runFamilies(p: PreparedFamilies, d: CleanDeps): Promise<{ done: FamilyId[]; refused: CleanResult['refused'] }> {
   const done: FamilyId[] = [];
   const refused: CleanResult['refused'] = [];
+  const actions: RootAction[] = [];
+  let trash: ReturnType<typeof emptyTrash> | null = null;
   for (const id of [...p.ok.filter((x) => !familyDef(x).root), ...p.ok.filter((x) => familyDef(x).root)]) {
     const why = checkFamily(id, p.homeDev, d);
     if (why) {
@@ -296,28 +366,63 @@ export async function runFamilies(p: PreparedFamilies, d: CleanDeps): Promise<{ 
       continue;
     }
     if (familyDef(id).root) {
-      const r = await d.runRoot(id as RootAction);
-      if (r.ok) done.push(id);
-      else refused.push({ id, reason: r.cancelled ? 'annulé' : r.error ?? 'échec' });
+      actions.push(id as RootAction);
       continue;
     }
     try {
-      withNoAsar(() => removeFamily(id, d));
-      done.push(id);
+      if (id === 'trash') {
+        trash = withNoAsar(() => emptyTrash(d));
+        if (!trash.locked.length && !trash.failed.length) done.push(id);
+      } else {
+        withNoAsar(() => removeFamily(id, d));
+        done.push(id);
+      }
     } catch (e) {
-      refused.push({ id, reason: `${(e as Error).message} (arrêté ; une partie a pu être supprimée)` });
+      refused.push({ id, reason: `${removalReason(e)} (arrêté ; une partie a pu être supprimée)` });
     }
   }
+  const locked = trash?.locked ?? [];
+  const results: RootResults = actions.length || locked.length ? await runRootOnce(actions, locked, d) : {};
+  for (const id of actions) {
+    const r = results[id];
+    if (r?.ok) done.push(id);
+    else refused.push({ id, reason: r?.cancelled ? 'annulé' : r?.error ?? 'échec' });
+  }
+  if (trash && (locked.length || trash.failed.length)) {
+    const why = trash.failed.map((f) => `${f.name} : ${f.why}`);
+    if (locked.length) {
+      const left = forgetTrashed(locked, d);
+      const r = results.trash;
+      if (left.length) why.push(`${listed(left)} : fichiers créés par root, ${r?.cancelled ? 'mot de passe annulé' : r?.error ?? 'toujours là'}`);
+    }
+    if (why.length) refused.push({ id: 'trash', reason: `${why.slice(0, 3).join(' ; ')} (le reste est vidé)` });
+    else done.push('trash');
+  }
   return { done, refused };
+}
+
+/** Un seul passage administrateur ; la corbeille est passée ouverte (jamais par son chemin). */
+async function runRootOnce(actions: readonly RootAction[], locked: readonly string[], d: CleanDeps): Promise<RootResults> {
+  const [files] = trashDirs(d.roots);
+  let fd: number | null = null;
+  try {
+    if (locked.length) fd = openDirSafe([rootOf(d.roots, files)], files);
+    return await d.runRoot({ actions, ...(d.pkgKeep ? { pkgKeep: d.pkgKeep } : {}), ...(fd === null ? {} : { trash: { fd, names: locked } }) });
+  } catch (e) {
+    const o = { ok: false, cancelled: false, error: (e as Error).message };
+    return Object.fromEntries([...actions, 'trash'].map((a) => [a, o]));
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
 }
 
 export async function cleanFamilies(ids: readonly FamilyId[], d: CleanDeps): Promise<CleanResult> {
   const p = await prepareFamilies(ids, d);
   if (!p.ok.length) return { freedKB: 0, done: [], refused: p.refused, cancelled: false };
   d.onPhase?.('confirming');
-  if (!(await d.confirm(confirmSummary(p, d.sizes)))) return { freedKB: 0, done: [], refused: p.refused, cancelled: true };
+  if (!(await d.confirm(confirmSummary(p, d)))) return { freedKB: 0, done: [], refused: p.refused, cancelled: true };
   d.onPhase?.('cleaning');
-  const points = statfsPoints(p.ok, d.roots);
+  const points = onePerDisk(statfsPoints(p.ok, d.roots), d.mountinfo);
   const avail = () => points.map((x) => {
     try {
       return d.statfs(x).availKB;

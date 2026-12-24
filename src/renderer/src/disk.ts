@@ -1,7 +1,8 @@
 // Page Disque (logique pure) : sélection des familles, liens soleil ↔ familles, fil d'Ariane, textes, géométrie du soleil.
-import { familyDef, isFamilyId, type FamilyDef, type FamilyId, type FamilyMeasure } from '../../core/disk/families';
+import { familyDef, isFamilyId, nothingText, PKG_KEEP_TEXT, PKG_KEEPS, type FamilyDef, type FamilyId, type FamilyMeasure, type PkgKeep } from '../../core/disk/families';
 import type { DockerAction, DockerActionView } from '../../core/disk/docker';
 import type { DiskCleanRequest, ExtrasView, NodeModulesCandidate } from '../../core/disk/extras';
+import type { ProjectItem, RemoveResult } from '../../core/disk/protect';
 import type { SunNode } from '../../core/disk/sunTree';
 import { formatKB } from './format';
 
@@ -43,17 +44,33 @@ export function breadcrumb(root: string, current: string): Crumb[] {
 export const refusalText = (id: FamilyId, reason: string) => `${familyDef(id).label} : ${reason}`;
 
 export function badgeText(b: FamilyDef['badge']): string {
-  return b === 'rebuild' ? 'se reconstruit' : b === 'root' ? 'root' : 'garde la plus récente';
+  return { rebuild: 'se reconstruit', root: 'root', final: 'définitif', 'keep-latest': 'garde la plus récente' }[b];
 }
 
+/** Colonne de droite d'une famille. */
+export const reclaimText = (kb: number | null) => (kb === null ? '' : kb === 0 ? 'rien à libérer' : `libère ≈ ${formatKB(kb)}`);
+
+/** Explication sous une famille : ce que fait le choix du cache de paquets, et pourquoi il n'y a rien à libérer. */
+export function familyNote(m: FamilyMeasure, keep: PkgKeep): string | null {
+  const why = m.reclaimKB === 0 ? nothingText(m.id) : null;
+  if (!m.keeps) return why;
+  const more = keep === 'two' && m.keeps.one > 0 ? `En gardant moins, tu peux libérer jusqu’à ${formatKB(m.keeps.one)}.` : null;
+  return [why, PKG_KEEP_TEXT[keep].detail, more].filter(Boolean).join(' ');
+}
+
+/** Choix de ce que garde le cache de paquets, avec la place que libère chacun ; vide si la mesure ne le permet pas. */
+export const keepOptions = (m: FamilyMeasure): { value: PkgKeep; text: string }[] =>
+  m.keeps ? PKG_KEEPS.map((k) => ({ value: k, text: `${PKG_KEEP_TEXT[k].label} — ${reclaimText(k === 'two' ? m.reclaimKB : m.keeps![k])}` })) : [];
+
 const p2 = (n: number) => String(n).padStart(2, '0');
-/** « mesuré à 09:05 » le jour même, sinon « mesuré le 08/10 à 09:05 ». */
-export function measuredAt(ts: number, now = Date.now()): string {
+/** « à 09:05 » le jour même, sinon « le 08/10 à 09:05 ». */
+export function atText(ts: number, now = Date.now()): string {
   const d = new Date(ts);
   const n = new Date(now);
   const hm = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-  return d.toDateString() === n.toDateString() ? `mesuré à ${hm}` : `mesuré le ${p2(d.getDate())}/${p2(d.getMonth() + 1)} à ${hm}`;
+  return d.toDateString() === n.toDateString() ? `à ${hm}` : `le ${p2(d.getDate())}/${p2(d.getMonth() + 1)} à ${hm}`;
 }
+export const measuredAt = (ts: number, now = Date.now()) => `mesuré ${atText(ts, now)}`;
 
 /** Résultat du ménage : `id` = id de famille ou clé d'élément (`node_modules:<chemin>`…) ; `label` fourni par le main. */
 export interface CleanOutcome {
@@ -139,7 +156,8 @@ export function extraPaths(s: ExtraSelection, x: ExtrasView | null): string[] {
   ];
 }
 
-export const cleanRequest = (families: ReadonlySet<FamilyId>, s: ExtraSelection): DiskCleanRequest => ({
+export const cleanRequest = (families: ReadonlySet<FamilyId>, s: ExtraSelection, keep: PkgKeep = 'two'): DiskCleanRequest => ({
+  ...(families.has('pkg-cache') && keep !== 'two' ? { pkgKeep: keep } : {}),
   families: [...families], nodeModules: [...s.nodeModules], worktrees: [...s.worktrees], cacheDirs: [...s.cacheDirs], docker: [...s.docker],
 });
 
@@ -183,4 +201,26 @@ export function freeButtonLabel(count: number, totalKB: number, phase: CleanPhas
   if (phase === 'confirming') return 'Confirmation…';
   if (phase === 'cleaning') return 'Suppression…';
   return count ? `Libérer ≈ ${formatKB(totalKB)}…` : 'Libérer…';
+}
+
+export type ProjectSort = 'size' | 'age';
+/** « Les plus vieux » : ceux dont la date est inconnue à la fin. */
+export const sortProjects = (l: readonly ProjectItem[], by: ProjectSort): ProjectItem[] =>
+  [...l].sort((a, b) => (by === 'age' ? (a.changedAt ?? Infinity) - (b.changedAt ?? Infinity) : 0) || (b.sizeKB ?? 0) - (a.sizeKB ?? 0));
+
+/** « modifié il y a 14 mois ». */
+export function changedText(ts: number | null, now = Date.now()): string {
+  if (ts === null) return 'date inconnue';
+  const days = Math.max(0, Math.floor((now - ts) / 86_400_000));
+  if (days < 1) return 'modifié aujourd’hui';
+  if (days < 61) return `modifié il y a ${days} j`;
+  if (days < 730) return `modifié il y a ${Math.floor(days / 30.44)} mois`;
+  return `modifié il y a ${Math.floor(days / 365.25)} ans`;
+}
+
+/** Toast après un retrait : à la corbeille, rien n'est encore libéré. */
+export function removedToast(r: RemoveResult): { text: string; kind: 'info' | 'error' } | null {
+  if (r.status === 'cancelled') return null;
+  if (r.status === 'refused') return { text: `Rien retiré : ${r.reason}`, kind: 'error' };
+  return { text: r.status === 'trashed' ? `« ${r.name} » est dans la corbeille : vide-la pour libérer ≈ ${formatKB(r.sizeKB)}` : `≈ ${formatKB(r.sizeKB)} libérés`, kind: 'info' };
 }

@@ -152,8 +152,8 @@ try {
     globalThis.__diskConfirms = [];
     dialog.showMessageBox = async (...a) => {
       const o = a.length > 1 ? a[1] : a[0];
-      globalThis.__diskConfirms.push({ message: o.message, detail: o.detail });
-      return { response: 1, checkboxChecked: false };
+      globalThis.__diskConfirms.push({ message: o.message, detail: o.detail, buttons: o.buttons });
+      return { response: globalThis.__diskAnswer ?? 1, checkboxChecked: false };
     };
   });
 
@@ -196,6 +196,26 @@ try {
   await win.locator('[data-testid="disk-sun-center"]').click();
   await win.locator(`[data-testid="disk-sun-arc"][data-path="${join(home, 'Documents')}"]`).waitFor();
 
+  // parcours gardé : une fois l'arbre à l'écran, la page ne doit plus jamais se vider
+  const kept = async (w = win) => {
+    for (let i = 0; i < 150; i++) {
+      const k = await w.evaluate(() => window.procWatch.disk.scanKept());
+      if (k && !k.stale) return k;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error('parcours jamais à jour');
+  };
+  const nodeAt = (n, p) => (n.path === p ? n : n.children.map((c) => nodeAt(c, p)).find(Boolean));
+  const scan0 = await kept();
+  const scanFile = join(data, 'computer-watcher', 'disk-scan.json');
+  assert.equal(lstatSync(scanFile).mode & 0o777, 0o600);
+  await win.evaluate(() => {
+    globalThis.__vide = 0;
+    new MutationObserver(() => {
+      if (document.querySelector('.disk-sun-panel')?.textContent.includes('Parcours du dossier personnel…')) globalThis.__vide++;
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+
   // 4) cocher npm et les navigateurs de test ; « Libérer… »
   await row('npm').locator('input').check();
   await row('test-browsers').locator('input').check();
@@ -234,6 +254,14 @@ try {
   assert.equal(existsSync(join(cache, 'vignettes/a.png')), true);
   assert.deepEqual(readdirSync(join(home, 'Documents/précieux')), ['these.odt']);
   assert.equal(readFileSync(join(home, 'Documents/précieux/these.odt')).length, 2 * 1024 * 1024);
+
+  // soleil après le ménage : seuls les dossiers touchés ont été relus (même heure de parcours), tailles à jour
+  const scan1 = await kept();
+  assert.equal(scan1.at, scan0.at, 'pas de nouveau parcours complet');
+  if (!refusedNow.has('npm')) assert.equal(nodeAt(scan1.tree, join(home, '.npm/_cacache')), undefined, 'npm sorti du soleil');
+  const browsers = [scan0, scan1].map((k) => nodeAt(k.tree, join(cache, 'ms-playwright')).sizeKB);
+  assert.ok(Math.abs(browsers[0] - browsers[1] - 2048) <= 16, `une version retirée : ${browsers}`);
+  assert.ok(scan0.tree.sizeKB - scan1.tree.sizeKB >= 2048 - 16);
 
   // 6) pip (lien vers le précieux) demandé directement au main : refusé, rien supprimé
   const r = await win.evaluate(() => window.procWatch.disk.clean(['pip']));
@@ -337,6 +365,103 @@ try {
   assert.equal(existsSync(join(code, 'projet-actif/node_modules/dep/index.js')), true);
   await assert.rejects(win.evaluate(() => window.procWatch.disk.clean({ families: [], nodeModules: [], worktrees: [], cacheDirs: ['../.ssh'], docker: [] })));
   await assert.rejects(win.evaluate(() => window.procWatch.disk.clean({ families: [], nodeModules: [], worktrees: [], cacheDirs: [], docker: ['system'] })));
+
+  // 10) par grosseur : même dossier que le soleil, du plus gros au plus petit ; dossiers de base protégés
+  await app.evaluate(() => {
+    globalThis.__diskConfirms = [];
+  });
+  const asked = async () => app.evaluate(() => globalThis.__diskConfirms);
+  const sizeRow = (p) => win.locator(`[data-testid="disk-size-row"][data-path="${p}"]`);
+  const projRow = (p) => win.locator(`[data-testid="disk-project-row"][data-path="${p}"]`);
+  await sizeRow(join(home, 'Documents')).waitFor({ timeout: 30000 });
+  assert.equal(await sizeRow(join(home, 'Documents')).locator('[data-testid="disk-remove"]').count(), 0, 'Documents protégé');
+  await projRow(join(code, 'vieux-projet')).waitFor({ timeout: 30000 });
+  assert.match(await projRow(join(code, 'vieux-projet')).innerText(), /modifié il y a 40 j · pas de git : peut-être la seule copie/);
+  await win.locator('.disk-left').scrollIntoViewIfNeeded();
+  await shot(win, 'disque-par-grosseur');
+  await win.locator('[data-testid="disk-projects"]').scrollIntoViewIfNeeded();
+  await shot(win, 'disque-projets');
+  // entrer par la liste déplace aussi le soleil ; corbeille par défaut, définitif offert pour un simple fichier
+  await sizeRow(join(home, 'Images')).locator('.crumb-link').click();
+  await win.locator('.crumb', { hasText: 'Images' }).waitFor();
+  const photo = join(home, 'Images/vacances.jpg');
+  await sizeRow(photo).locator('[data-testid="disk-remove"]').click();
+  await win.locator('.toast', { hasText: 'vide-la pour libérer' }).waitFor({ timeout: 20000 });
+  assert.deepEqual((await asked()).at(-1).buttons, ['Annuler', 'Mettre à la corbeille', 'Supprimer définitivement']);
+  assert.equal(existsSync(photo), false);
+  assert.equal(lstatSync(join(data, 'Trash/files/vacances.jpg')).size, 4 * 1024 * 1024, 'dans la corbeille, entière');
+  assert.match(readFileSync(join(data, 'Trash/info/vacances.jpg.trashinfo'), 'utf8'), /Path=.*\/Images\/vacances\.jpg\n/);
+  await sizeRow(photo).waitFor({ state: 'detached' });
+  // projet sans git : corbeille seulement, avec l'avertissement
+  await projRow(join(code, 'vieux-projet')).locator('[data-testid="disk-remove"]').click();
+  await projRow(join(code, 'vieux-projet')).waitFor({ state: 'detached', timeout: 20000 });
+  const q = (await asked()).at(-1);
+  assert.deepEqual(q.buttons, ['Annuler', 'Mettre à la corbeille']);
+  assert.match(q.detail, /Attention[\s\S]*vieux-projet : pas de git/);
+  assert.equal(existsSync(join(data, 'Trash/files/vieux-projet/package.json')), true);
+  // chemin jamais listé, envoyé directement au main : refusé
+  assert.equal((await win.evaluate((p) => window.procWatch.disk.remove(p), join(home, 'Documents/rapport.odt'))).status, 'refused');
+  assert.equal(existsSync(join(home, 'Documents/rapport.odt')), true);
+  await shot(win, 'disque-retrait');
+  const scan2 = await kept();
+  assert.equal(scan2.at, scan0.at, 'retraits : aucun parcours complet');
+  assert.equal(nodeAt(scan2.tree, photo), undefined);
+  assert.equal(await win.evaluate(() => globalThis.__vide), 0, 'la page ne s’est jamais vidée');
+
+  // 11) app fermée puis rouverte : le dernier arbre est là tout de suite, puis refait une fois
+  await app.evaluate(({ app }) => app.quit()).catch(() => {});
+  await app.close().catch(() => {});
+  fill(join(home, 'Musique/nouveau.flac'), 5 * 1024);
+  app = await electron.launch({ args: ['.'], env });
+  const win2 = await app.firstWindow();
+  await win2.setViewportSize({ width: 1280, height: 900 }).catch(() => {});
+  await win2.waitForSelector('[data-testid="snapshot-ready"]', { timeout: 20000 });
+  const before = await win2.evaluate(() => window.procWatch.disk.scanKept());
+  assert.deepEqual([before.stale, before.at, before.tree.sizeKB], [true, scan2.at, scan2.tree.sizeKB]);
+  await win2.locator('[data-testid="tab-disk"]').click();
+  await win2.locator('[data-testid="disk-sun-arc"]').first().waitFor({ timeout: 30000 });
+  const scan3 = await kept(win2);
+  assert.ok(scan3.at > scan2.at);
+  assert.ok(nodeAt(scan3.tree, join(home, 'Musique')).sizeKB >= 8 * 1024, 'fichier ajouté pendant la fermeture : compté');
+  await win2.waitForFunction(() => /^Parcouru à \d\d:\d\d$/.test(document.querySelector('[data-testid="disk-scan-status"]')?.textContent.trim() ?? ''), null, { timeout: 15000 });
+  await shot(win2, 'disque-reouverture');
+
+  // 12) place libre : suit le disque toute seule, sans clic ni nouveau parcours
+  const cost = await win2.evaluate(async () => {
+    const t = performance.now();
+    for (let i = 0; i < 20; i++) await window.procWatch.disk.partitions(true);
+    return (performance.now() - t) / 20;
+  });
+  console.log(`note : place libre relue en ${cost.toFixed(1)} ms`);
+  const band = win2.locator('[data-testid="disk-band"]').first();
+  for (const go of [126, 147]) {
+    await app.evaluate(({ ipcMain }, kb) => {
+      ipcMain.removeHandler('disk:partitions');
+      ipcMain.handle('disk:partitions', () => [{ mount: '/', sizeKB: 445 * 1048576, availKB: kb, reclaimKB: 0 }]);
+    }, go * 1048576);
+    await band.filter({ hasText: `${go},0 Go libres sur 445,0 Go` }).waitFor({ timeout: 6000 });
+  }
+  assert.equal((await kept(win2)).at, scan3.at);
+
+  // 13) personne n'a de dossier de projets : pas de section « Mes projets » ; choisi dans les réglages, elle revient seule
+  const projects = win2.locator('[data-testid="disk-projects"]');
+  const reopenWith = async (roots) => {
+    await win2.locator('[data-testid="tab-tmp"]').click();
+    // fondu de sortie fini : sinon la même page revient sans se recharger
+    await win2.locator('[data-testid="disk-page"]').waitFor({ state: 'detached', timeout: 10000 });
+    const st = await win2.evaluate(() => window.procWatch.getConfig());
+    await win2.evaluate((c) => window.procWatch.setConfig(c), { ...st.config, ui: { ...st.config.ui, diskProjectRoots: roots } });
+    await win2.locator('[data-testid="tab-disk"]').click();
+    await win2.locator('[data-testid="disk-by-size"]').waitFor({ timeout: 15000 });
+  };
+  await win2.locator('[data-testid="disk-project-row"]').first().waitFor({ timeout: 15000 });
+  const none = join(home, 'Musique');
+  await reopenWith([none]);
+  await projects.waitFor({ state: 'detached', timeout: 15000 });
+  await win2.locator('[data-testid="disk-extras-status"]', { hasText: none }).waitFor({ timeout: 15000 });
+  await shot(win2, 'disque-sans-projets');
+  await reopenWith([code]);
+  await win2.locator('[data-testid="disk-project-row"]').first().waitFor({ timeout: 15000 });
 
   console.log('DISK PAGE E2E OK');
 } finally {

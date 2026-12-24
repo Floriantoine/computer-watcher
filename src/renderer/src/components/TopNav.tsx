@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { motion } from 'motion/react';
-import { ChartLine, Cpu, FolderOpen, HardDrive, Settings } from 'lucide-react';
+import { ChartLine, Cpu, FolderOpen, HardDrive, Package, Settings } from 'lucide-react';
 import type { Route } from '../App';
 
 interface Props {
@@ -8,24 +8,27 @@ interface Props {
   onNavigate: (r: Route) => void;
   /** Alertes non vues : badge sur l'onglet Métriques. */
   unseen?: number;
+  /** Mises à jour disponibles : badge sur l'onglet Paquets. */
+  updates?: number;
 }
 
-/** Onglets du haut, dans l'ordre : Processus, Métriques, /tmp, Disque. */
+/** Onglets du haut, dans l'ordre : Processus, Métriques, /tmp, Disque, Paquets. */
 export const NAV_TABS = [
   { id: 'main', label: 'Processus', icon: Cpu, to: { view: 'main' } as Route },
   { id: 'metrics', label: 'Métriques', icon: ChartLine, to: { view: 'metrics' } as Route },
   { id: 'tmp', label: '/tmp', icon: FolderOpen, to: { view: 'tmp' } as Route },
   { id: 'disk', label: 'Disque', icon: HardDrive, to: { view: 'disk' } as Route },
+  { id: 'packages', label: 'Paquets', icon: Package, to: { view: 'packages' } as Route },
 ] as const;
 
 /** Onglet actif : le détail d'un groupe relève de Processus ; Réglages n'a pas d'onglet. */
-const activeTab = (r: Route) => (r.view === 'metrics' || r.view === 'tmp' || r.view === 'disk' ? r.view : r.view === 'settings' ? null : 'main');
+const activeTab = (r: Route) => (r.view === 'metrics' || r.view === 'tmp' || r.view === 'disk' || r.view === 'packages' ? r.view : r.view === 'settings' ? null : 'main');
 
 /**
  * Mémoïsée : son indicateur d'onglet (layoutId) déclencherait sinon, à chaque snapshot, une mesure de mise en page
  * de tous les éléments animés de la page (cartes comprises).
  */
-export const TopNav = memo(function TopNav({ route, onNavigate, unseen = 0 }: Props) {
+export const TopNav = memo(function TopNav({ route, onNavigate, unseen = 0, updates = 0 }: Props) {
   const active = activeTab(route);
   return (
     <nav className="topnav">
@@ -38,6 +41,11 @@ export const TopNav = memo(function TopNav({ route, onNavigate, unseen = 0 }: Pr
             {id === 'metrics' && unseen > 0 && (
               <span className="tab-badge" data-testid="metrics-badge" aria-label={`${unseen} alerte${unseen > 1 ? 's' : ''} non vue${unseen > 1 ? 's' : ''}`}>
                 {unseen > 99 ? '99+' : unseen}
+              </span>
+            )}
+            {id === 'packages' && updates > 0 && (
+              <span className="tab-badge calm" data-testid="packages-badge" aria-label={`${updates} mise${updates > 1 ? 's' : ''} à jour`}>
+                {updates > 999 ? '999+' : updates}
               </span>
             )}
           </button>

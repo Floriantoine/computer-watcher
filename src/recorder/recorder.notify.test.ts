@@ -31,6 +31,7 @@ function setup(o: { alerts?: Partial<AlertsConfig>; launch?: boolean; result?: s
   const notifier: Notifier = { notify, state: () => 'actions' };
   const launchApp = vi.fn();
   const rec = createRecorder({
+    statfs: () => ({ sizeKB: 1e9, availKB: 5e8 }), // jamais le vrai disque : presque plein, il ajouterait son alerte
     dataDir: join(base, 'data'), configDir: cfgDir, procRoot, now: () => t, cpuCount: 4, log: () => {},
     notifier, launchApp: o.launch === false ? undefined : launchApp, focusFile: join(base, 'data', 'app-focus.json'),
   });

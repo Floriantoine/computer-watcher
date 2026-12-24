@@ -363,6 +363,18 @@ describe('queryInactive (« inactives depuis »)', () => {
     expect(queryInactive(db, targets, now - 40 * M, opts(now))).toEqual(new Set());
   });
 
+  test('au-delà des 30 dernières minutes : un pic court, noyé dans la moyenne de sa minute, compte tant que le détail existe', () => {
+    const { db, now } = inactiveDb();
+    db.prepare('UPDATE proc_samples SET cpu_percent = 0 WHERE proc_id = 1').run();
+    // une page servie : 8 % sur une mesure de 12 → 0,67 % de moyenne sur la minute
+    db.prepare('UPDATE proc_samples SET cpu_percent = 8 WHERE proc_id = 1 AND ts = ?').run(now - 45 * M);
+    for (let m = now - 60 * M; m < now; m += M) aggregateMinute(db, m);
+    expect(queryInactive(db, targets, now - H, opts(now))).toEqual(new Set(['20:200']));
+    expect(queryInactive(db, targets, now - 40 * M, opts(now))).toEqual(new Set());
+    db.exec('DELETE FROM proc_samples');
+    expect(queryInactive(db, targets, now - H, opts(now))).toEqual(new Set());
+  });
+
   test('au-delà de la rétention détaillée : lit aussi les minutes', () => {
     const { db } = inactiveDb();
     // seulement des agrégats minute (détail purgé) : p 20 à 3 % de moyenne il y a 30 h

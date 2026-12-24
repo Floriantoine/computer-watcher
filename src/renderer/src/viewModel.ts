@@ -1,6 +1,7 @@
 import { APP_DISPLAY_NAME } from '../../core/appName';
 import type { GroupSummary, InstanceSummary, KillResult, KillTarget, ProcInfo, SystemInfo } from '../../core/types';
 import { isUnder, type IsProtected } from '../../core/protection';
+import { isSessionService } from '../../core/rules/neverKill';
 import { cpuOutOfOrder, memOutOfOrder, stableOrder } from './stableOrder';
 
 export type SortKey = 'mem' | 'swap' | 'cpu' | 'age' | 'name';
@@ -99,7 +100,7 @@ export function killRequestForGroup(g: Pick<GroupSummary, 'label'>, all: ProcInf
 
 export function killRequestForProc(p: ProcInfo, isProtected: IsProtected, _currentUid: number): KillRequest {
   const prot = isProtected(p.name, p.cwd);
-  return { targets: [targetOf(p)], title: `Tuer « ${p.name} » (PID ${p.pid}) ?`, needsConfirm: prot, protectedProcs: prot ? [p] : [] };
+  return { targets: [targetOf(p)], title: `Tuer « ${p.name} » (PID ${p.pid}) ?`, needsConfirm: prot || isSessionService(p.name), protectedProcs: prot ? [p] : [] };
 }
 
 /**

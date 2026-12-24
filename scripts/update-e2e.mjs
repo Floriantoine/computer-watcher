@@ -12,7 +12,7 @@
 // « AppImage » factice : APPDIR = dossier du binaire electron en cours (tenu pour un montage seulement avec
 // --update-feed-test, voir testFeedTrust), APPIMAGE = petit fichier ordinaire à en-tête AppImage, hors de APPDIR.
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -55,6 +55,7 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const feed = `http://127.0.0.1:${server.address().port}/${TOKEN}/`;
 
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 mkdirSync(join(homedir(), '.cache'), { recursive: true });
 const root = mkdtempSync(join(homedir(), '.cache', 'pw-update-e2e-'));
 let failures = 0;
@@ -133,7 +134,7 @@ try {
       await popup.waitFor({ state: 'detached', timeout: 5000 });
       ok(true, 'A. « Plus tard » ferme le pop-up');
       await openAbout(win);
-      ok((await win.locator('[data-testid="about-version"]').innerText()) === '0.1.0', 'A. À propos : version 0.1.0');
+      ok((await win.locator('[data-testid="about-version"]').innerText()) === VERSION, `A. À propos : version ${VERSION}`);
       ok((await win.locator('[data-testid="about-last-check"]').innerText()).includes('9.9.9 disponible'), 'A. À propos : dernière vérification');
     } finally {
       await quit(app);

@@ -38,6 +38,7 @@ function setup(o: Opts = {}) {
   const logs: string[] = [];
   const make = () =>
     createRecorder({
+      statfs: () => ({ sizeKB: 1e9, availKB: 5e8 }), // jamais le vrai disque : presque plein, il ajouterait son alerte
       dataDir: join(base, 'data'), configDir: cfgDir, procRoot, now: () => t, cpuCount: 4, log: (m) => logs.push(m),
       notifier, launchApp, focusFile: join(base, 'data', 'app-focus.json'), earlyoomFile,
     });

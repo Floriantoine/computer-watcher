@@ -96,6 +96,20 @@ describe('scanWorktrees', () => {
     const r = await scanWorktrees([main], { git, projectRoots: [root], now: NOW, du });
     expect(r.worktrees.find((c) => c.path === p)?.refusal).toBe('modifié il y a moins de 24 h');
   });
+  test.each(['--skip-worktree', '--assume-unchanged'])('version locale cachée à git (%s) : refusé, le fichier est nommé ; absent du disque : accepté', async (flag) => {
+    const { root, main, wt, sh, git, age } = repo();
+    const p = wt('reglages', { merged: true });
+    const scan = async () => (await scanWorktrees([main], { git, projectRoots: [root], now: NOW, du })).worktrees.find((w) => w.path === p)!.refusal;
+    expect(await scan()).toBeNull();
+    sh(p, 'update-index', flag, 'a.txt');
+    writeFileSync(join(p, 'a.txt'), 'version locale');
+    age(p, 3);
+    expect(sh(p, 'status', '--porcelain')).toBe('');
+    expect(await scan()).toMatch(/cachées à git.*a\.txt/);
+    rmSync(join(p, 'a.txt'));
+    if (flag === '--skip-worktree') expect(await scan()).toBeNull();
+  });
+
   test('hors des dossiers de projets : ignoré ; sans branche par défaut : erreur lisible', async () => {
     const { base, main, wt, sh, git } = repo();
     wt('fini', { merged: true });
