@@ -189,6 +189,10 @@ async function parts() {
     await t.app.evaluate(({ app }) => app.quit());
     await w.waitForTimeout(300);
     assert.match((await t.boxes()).at(-1).message, /en cours/);
+    // désinstallation de l'app refusée tant que la mise à jour tourne, sans même poser la question
+    const asked = (await t.boxes()).length;
+    assert.match(await w.evaluate(() => window.procWatch.uninstall.run({ history: false, config: false }).then(() => 'acceptée', (e) => e.message)), /mise à jour du système est en cours/);
+    assert.equal((await t.boxes()).length, asked);
     // annulation pendant le téléchargement
     await w.click('[data-testid="packages-cancel"]');
     await w.waitForSelector('[data-testid="packages-summary"][data-outcome="cancelled"]', { timeout: 20_000 });
