@@ -129,11 +129,13 @@ export function PackagesShow({ progress: p, problem, fixing, lines, onAnswer, on
               {quiet && <em className={quiet.stuck ? 'stuck' : ''} data-testid="packages-quiet">{quiet.text}</em>}
             </span>
           </div>
-          <PackagesSteps sub={problem ? null : p.sub} source={c?.source ?? null} now={now} />
+          {/* clé : au paquet suivant, les étapes repartent de zéro au lieu de se vider depuis celles du précédent */}
+          <PackagesSteps key={`${c?.source}/${c?.name}`} sub={problem ? null : p.sub} source={c?.source ?? null} now={now} />
           <div className="pk-tiles">
             <div className="stat">
               <small>{p.download ? 'Téléchargement en cours' : 'Téléchargé'}</small>
-              <div className="stat-value"><AnimatedNumber className="b" value={p.download?.doneKB ?? p.downloadedKB} />{p.download?.totalKB ? <span className="sub">sur {formatKB(p.download.totalKB)}</span> : null}</div>
+              <div className="stat-value">{/* clé : un autre téléchargement est une autre mesure, le nombre n'y glisse pas depuis l'ancienne (« 697 Mo sur 91 Mo ») */}
+                <AnimatedNumber key={p.download ? `en cours ${p.download.totalKB}` : 'total'} className="b" value={p.download?.doneKB ?? p.downloadedKB} />{p.download?.totalKB ? <span className="sub">sur {formatKB(p.download.totalKB)}</span> : null}</div>
               {p.download?.totalKB ? <div className="bar"><i className="tone-mem" style={{ width: `${Math.min(100, (p.download.doneKB / p.download.totalKB) * 100)}%` }} /></div> : <span className="sub">depuis le début</span>}
             </div>
             <div className="stat">

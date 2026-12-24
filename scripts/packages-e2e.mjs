@@ -78,6 +78,15 @@ async function everything() {
     await w.waitForSelector('[data-testid="packages-show"]');
     await w.waitForSelector('[data-testid="packages-fixing"]'); // téléchargement coupé, repris d'office
     await t.shot('2-correction');
+    // jamais plus de téléchargé que le total annoncé, même le temps d'une animation
+    await w.evaluate(() => {
+      const kb = (s) => Number(s.replace(/[^\d,]/g, '').replace(',', '.')) * (/Go/.test(s) ? 1048576 : /Mo/.test(s) ? 1024 : 1);
+      window.tropTelecharge = [];
+      new MutationObserver(() => {
+        const [done, total] = [...document.querySelectorAll('.pk-tiles .stat:first-child .stat-value > *')].map((e) => e.textContent);
+        if (total && kb(done) > kb(total) * 1.02) window.tropTelecharge.push(`${done} ${total}`);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
     // l'avancement ne recule jamais
     const seen = [];
     let asked = false;
@@ -102,6 +111,7 @@ async function everything() {
       await w.waitForTimeout(120);
     }
     assert.ok(asked, 'question posée à la fin');
+    assert.deepEqual(await w.evaluate(() => window.tropTelecharge), []);
     for (const x of ['active Téléchargement', 'done Instantané', 'active Installation', 'active Sources', 'active Compilation', 'skipped Compilation', 'active Mise en paquet', 'active GL.default', 'done Platform.Locale']) assert.ok(steps.has(x), `sous-étape « ${x} » : ${[...steps].join(', ')}`);
     assert.deepEqual([...seen].sort((a, b) => a - b), seen, 'avancement monotone');
     assert.ok(new Set(seen).size > 15, `avancement continu : ${[...new Set(seen)]}`);
