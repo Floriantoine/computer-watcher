@@ -4,6 +4,18 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { rollupHours } from './maintenance';
 
+/**
+ * Annule la transaction en cours. Disque plein ou erreur d'E/S : SQLite l'a déjà annulée lui-même et ROLLBACK lève à son
+ * tour (« no transaction is active »), ce qui cacherait la vraie erreur.
+ */
+export function rollback(db: DatabaseSync): void {
+  try {
+    db.exec('ROLLBACK');
+  } catch {
+    /* déjà annulée */
+  }
+}
+
 export const SCHEMA_VERSION = 6;
 
 /** Tables horaires (v3) : sources des plages > 48 h, alimentées depuis les tables minute. Colonnes shmem : v4. */
@@ -257,7 +269,7 @@ function migrate(db: DatabaseSync): void {
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (e) {
-    db.exec('ROLLBACK');
+    rollback(db);
     throw e;
   }
   // rend la place de l'ancienne table procs, puis vide le journal WAL (un lecteur ouvert peut empêcher la troncature :

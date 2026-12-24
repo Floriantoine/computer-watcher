@@ -30,7 +30,7 @@ import { familyRoots, type FamilyMeasure } from '../core/disk/families';
 import { measureFamilies, readFamiliesFile, writeFamiliesFile } from '../core/disk/measure';
 import { MarginBuffer, SNOOZE_MS, alertText, conditionHeld, forecast, stepAlert, type AlertState, type Forecast } from '../core/forecast/forecast';
 import { readSnooze, writeSnooze } from '../core/forecast/snooze';
-import { historyBackups, openHistoryDb } from '../core/history/db';
+import { historyBackups, openHistoryDb, rollback } from '../core/history/db';
 import {
   detectGap, insertEvent, lastDiskLowByMount, lastEventTs, lastSampleTs, parseEarlyoom, parseJournalLine, ruleEventsSince, shouldRecordPressure, shouldRecordTmpfs, takeAppEvents,
   type TmpfsAlertState,
@@ -819,7 +819,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           claudeDirs: claudeConfigDirs,
         });
         const cpuPercent = procs.reduce((s, p) => s + p.cpuPercent, 0) / ncpu;
-        writer.writeTick({ ts, system, cpuPercent, groups, procs }, cfg);
+        try {
+          writer.writeTick({ ts, system, cpuPercent, groups, procs }, cfg);
+        } catch (e) {
+          // historique impossible à écrire (disque plein…) : la prévision, le plafond et les règles protègent quand même la
+          // machine, avec les mesures en mémoire ; chacun a son propre try
+          runForecast(db, ts, system);
+          runAntigel(db, ts, procs, groups, system);
+          runRules(db, ts, tickMono, groups, procs, system, cpuPercent, pressure);
+          throw e;
+        }
         // alerte « Pression mémoire » : même signal que la règle (la colonne d'historique reste la PSI some de la machine)
         if (pressure && shouldRecordPressure(pressure.percent, lastPressureTs, ts)) {
           const detail = { psi: pressure.percent, scope: pressure.scope };
@@ -917,7 +926,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           for (const e of taken.events) insertEvent(d, e.ts, e.type, e.groupKey, e.detail);
           d.exec('COMMIT');
         } catch (e) {
-          d.exec('ROLLBACK');
+          rollback(d);
           throw e;
         }
         taken.ack();

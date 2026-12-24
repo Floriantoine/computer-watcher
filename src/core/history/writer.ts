@@ -1,6 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { Group, ProcInfo, SystemInfo } from '../types';
-import { cmdlineHash } from './db';
+import { cmdlineHash, rollback } from './db';
 
 export interface TickInput {
   ts: number;
@@ -115,7 +115,9 @@ export class HistoryWriter {
       }
       this.db.exec('COMMIT');
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      rollback(this.db);
+      // ids attribués pendant la transaction annulée : SQLite les redonnera à d'autres processus
+      this.forget();
       throw e;
     }
     return { groups: groupCount, procs: procCount };

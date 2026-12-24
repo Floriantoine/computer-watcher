@@ -65,7 +65,7 @@ function setup(o: { rules?: RulesConfig; protectedNames?: string[]; protectedPro
       rec.tick();
     }
   };
-  return { rec, kill, notify, timers, logs, events, run, writeCfg };
+  return { rec, base, kill, notify, timers, logs, events, run, writeCfg };
 }
 
 test('Simulation : 6 min de ticks → 1 rule_dry_run, kill jamais appelé ; 5 min plus tard → 2ᵉ événement', () => {
@@ -174,4 +174,20 @@ test('next-server dans un dossier de projet protégé : jamais visé par le mote
   s.run(6 * 60_000);
   expect(s.events()).toEqual([]);
   expect(s.kill).not.toHaveBeenCalled();
+});
+
+test('historique impossible à écrire (disque plein) : la règle arrête quand même sa cible, SIGKILL compris, et la vraie erreur est dite', () => {
+  const s = setup({ rules: { enabled: true, list: [vitestRule({ mode: 'active' })] } });
+  s.rec.start();
+  // comme SQLite quand le disque est plein : l'écriture lève et la transaction est déjà annulée
+  const w = new DatabaseSync(join(s.base, 'data', 'metrics.db'));
+  for (const t of ['system_samples', 'events']) w.exec(`CREATE TRIGGER plein_${t} BEFORE INSERT ON ${t} BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END`);
+  w.close();
+  s.run(6 * 60_000);
+  expect(s.kill.mock.calls.map((c) => c.slice(0, 2))).toEqual([[700, 'SIGTERM']]);
+  expect(s.timers).toHaveLength(1);
+  expect(s.notify).toHaveBeenCalled();
+  expect(s.rec.status().jobErrors?.tick).toBe('tick: database or disk is full');
+  expect(s.events()).toEqual([]);
+  s.rec.stop();
 });
