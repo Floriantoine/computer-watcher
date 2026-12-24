@@ -18,6 +18,9 @@ export const SESSION_SERVICES: readonly (string | RegExp)[] = [
   'kactivitymanagerd', 'dconf-service', 'xembedsniproxy', 'gmenudbusmenuproxy', 'kaccess', 'gpg-agent', 'ssh-agent',
   /^sddm/, /^kwin/, /^plasma/, /^startplasma/, /^kscreen/, /^kwallet/, /^ksecret/, /^polkit/, /^xdg-/, /^at-spi/, /^gpg-agent/, /^ssh-agent/,
   /^krunner/, /^kded/, /^kdeconnect/, /^baloo/, /^gvfs/, /^ibus/, /^fcitx/, /^org_kde_/, /^kglobalaccel/, /^kiod/, /^gnome-session/, /^gsd-/,
+  // autres bureaux et compositeurs : les fermer ferme la session
+  'Hyprland', 'sway', 'niri', 'labwc', 'river', 'wayfire', 'weston', 'i3', 'openbox', 'xfce4-session', 'xfwm4', 'mate-session', 'marco',
+  'lxqt-session', 'budgie-wm', 'lightdm', 'greetd', 'xinit', /^cinnamon/, /^cosmic-(?:comp|session)/,
   // système
   'init', 'login', 'sshd', 'agetty', 'earlyoom', 'polkitd', 'wireplumber', 'pulseaudio',
   /^systemd/, /^dbus/, /^pipewire/,

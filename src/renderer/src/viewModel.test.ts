@@ -105,6 +105,10 @@ describe('requêtes de kill', () => {
   test('processus seul : confirmation seulement s\'il est protégé', () => {
     expect(killRequestForProc(proc(5, 'node'), isProtected, 1000).needsConfirm).toBe(false);
     expect(killRequestForProc(proc(6, 'zsh'), isProtected, 1000).needsConfirm).toBe(true);
+    // la session de bureau : toujours confirmée, même hors de la liste protégée
+    for (const n of ['kwin_wayland_wr', 'startplasma-way', 'dbus-broker', 'Hyprland', 'sway', 'cinnamon-sessio', 'cosmic-comp']) {
+      expect(killRequestForProc(proc(7, n), isProtected, 1000)).toMatchObject({ needsConfirm: true, protectedProcs: [] });
+    }
   });
 });
 
