@@ -9,7 +9,7 @@ import type { Config } from '../../../core/types';
 import { CATEGORY_META } from '../categories';
 import { pollWhileLive } from '../history';
 import {
-  formToRule, newRuleFrom, ruleSummary, ruleToForm, statsLabel, withRecommended, withRule, withRuleEnabled, withRuleMode, withRulesEnabled, withoutRule,
+  draftBase, formToRule, newRuleFrom, ruleSummary, ruleToForm, statsLabel, withRecommended, withRule, withRuleEnabled, withRuleMode, withRulesEnabled, withoutRule,
   type RuleErrors, type RuleForm,
 } from '../rulesForm';
 import type { FormState } from '../settingsNav';
@@ -194,7 +194,7 @@ export function RulesPanel({ config, issues, onSaved, onFormState }: Props) {
   };
   const saveDraft = async () => {
     if (!draft) return;
-    const r = formToRule(draft.form, draft.rule);
+    const r = formToRule(draft.form, draftBase(draft.rule, config.rules.list));
     setErrors(r.errors);
     if (!r.rule) return;
     if (await save(withRule(config, r.rule))) setDraft(null);
