@@ -327,12 +327,27 @@ export async function sensitiveIgnored(wt: string, dirs: readonly string[], maxE
 }
 
 /**
+ * Fichiers suivis que git ne compare plus (`update-index --skip-worktree` ou `--assume-unchanged`) : une version locale y est
+ * invisible pour `git status`, et serait perdue. Absents du disque (checkout partiel) : rien à perdre.
+ */
+async function maskedFiles(git: GitRun, wt: string): Promise<string[] | string> {
+  const s = await git(['ls-files', '-v', '-z'], { cwd: wt });
+  if (s.code !== 0) return `git ls-files impossible : ${lastLine(s.stderr)}`;
+  const out: string[] = [];
+  for (const l of s.stdout.split('\0')) if (/^[Sa-z] /.test(l) && (await lstatOrNull(join(wt, l.slice(2))))) out.push(l.slice(2));
+  return out;
+}
+
+/**
  * Ce que git worktree remove perdrait ou exécuterait : filtre configuré (jamais de git status alors), modification ou
  * fichier non suivi, fichier ignoré non reconstructible ou sensible caché dans un dossier ignoré reconstructible.
  */
 async function ignoredRefusal(git: GitRun, wt: string): Promise<string | null> {
   const risky = await riskyGitConfig(git, wt);
   if (risky) return risky;
+  const masked = await maskedFiles(git, wt);
+  if (typeof masked === 'string') return masked;
+  if (masked.length) return `modifications cachées à git (skip-worktree, assume-unchanged) possibles, à vérifier à la main : ${masked.slice(0, 3).join(', ')}${masked.length > 3 ? '…' : ''}`;
   const s = await git(['status', '--porcelain=v1', '-z', '--ignored=traditional', '--untracked-files=normal'], { cwd: wt });
   if (s.code !== 0) return `git status impossible : ${lastLine(s.stderr)}`;
   const entries = parseStatusZ(s.stdout);

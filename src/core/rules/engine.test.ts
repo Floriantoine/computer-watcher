@@ -275,6 +275,7 @@ describe('inactive (b)', () => {
     const n = node(p);
     p.ppid = 1;
     const g = mkGroup(kind === 'project' ? 'project:/home/u/acme' : 'deleted', kind, [n], 'acme');
+    if (kind === 'project') g.projectDir = '/home/u/acme';
     const i = inst(g, n, category, 'node server.js', over);
     return { groups: [g], classification: cls([[g, [i]]]), key: `${p.pid}:${p.startTicks}` };
   }
@@ -286,6 +287,13 @@ describe('inactive (b)', () => {
     const d = evaluateRules(input({ now: 10 * H, rules: [r], ...pj, inactive }), emptyRuleState());
     expect(fires(d)).toHaveLength(1);
     expect(inactive).toHaveBeenCalledWith([{ pid: 950, startTicks: 9500 }], 10 * H - 24 * H);
+  });
+  test('dossier de travail qui n’est pas un projet (appli Java lancée du menu depuis le dossier personnel) → jamais', () => {
+    const pj = project();
+    delete pj.groups[0]!.projectDir;
+    const inactive = vi.fn(() => new Set<string>());
+    expect(evaluateRules(input({ now: 10 * H, rules: [r], ...pj, inactive }), emptyRuleState())).toEqual([]);
+    expect(inactive).not.toHaveBeenCalled();
   });
   test('dossier supprimé aussi visé', () => {
     const pj = project('deleted');

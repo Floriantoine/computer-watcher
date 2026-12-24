@@ -64,7 +64,11 @@ function readText(path: string): Read {
     const st = statSync(path);
     if (!st.isFile()) return { kind: 'error', error: `${path} n’est pas un fichier ordinaire` };
     if (st.size > MAX_BYTES) return { kind: 'error', error: `${path} est trop gros pour être modifié ici` };
-    return { kind: 'text', text: readFileSync(path, 'utf8') };
+    const bytes = readFileSync(path);
+    const text = bytes.toString('utf8');
+    // octet hors UTF-8 (Latin-1, séquence brute d'un bindkey) : relu puis réécrit, il serait remplacé par « \ufffd »
+    if (!Buffer.from(text).equals(bytes)) return { kind: 'error', error: `${path} n’est pas entièrement en UTF-8 : il serait abîmé, à modifier à la main` };
+    return { kind: 'text', text };
   } catch (e) {
     if (code(e) === 'ENOENT') {
       // lien cassé : présent mais illisible

@@ -144,6 +144,7 @@ describe('I-2 : la durée repart après un trou entre deux échantillons', () =>
     const p = proc('node', 'node server.js', { pid: 950, ppid: 500, startTicks: 9500, ageSec: 3 * 86400, rssKB: GB });
     const n = node(p);
     const g = mkGroup('project:/home/u/acme', 'project', [n], 'acme');
+    g.projectDir = '/home/u/acme';
     const classification = new Map([[g.id, { categories: ['back' as const], instances: [{
       key: `${g.id}#950:9500`, groupId: g.id, project: g.id, category: 'back' as const, source: 'command' as const, signature: 's', label: 's', rootPid: 950,
       rootStartTicks: 9500, pids: [950], ports: [], ageSec: 3 * 86400, rssKB: GB, swapKB: 0, cpuPercent: 0, duplicate: false, protected: false,

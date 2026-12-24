@@ -610,6 +610,7 @@ export function App() {
             {route.view === 'metrics' && (
               <MetricsView
                 at={route.at}
+                onConfigChanged={() => void window.procWatch.getConfig().then(setConfigState, () => {})}
                 canOpen={(key) => groupIds.has(key)}
                 onOpenGroup={(key) => groupIds.has(key) && setRoute({ view: 'detail', groupId: key })}
                 onOpenSettings={openSettings}

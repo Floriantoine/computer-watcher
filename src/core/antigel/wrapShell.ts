@@ -38,7 +38,8 @@ if [[ -o interactive ]] && (( ! \${+functions[_cwatch_wrap_accept_line]} )); the
   _cwatch_wrap_history() {
     # la ligne réécrite n'entre pas dans l'historique : la ligne tapée à sa place
     if [[ -n $_cwatch_wrap_new && "\${1%%$'\\n'}" == "\${_cwatch_wrap_new%%$'\\n'}" ]]; then
-      print -sr -- "\${_cwatch_wrap_orig%%$'\\n'}"
+      # ligne commencée par une espace avec HIST_IGNORE_SPACE : volontairement hors de l'historique (mot de passe, jeton)
+      [[ -o hist_ignore_space && $_cwatch_wrap_orig == ' '* ]] || print -sr -- "\${_cwatch_wrap_orig%%$'\\n'}"
       _cwatch_wrap_orig='' _cwatch_wrap_new=''
       return 1
     fi

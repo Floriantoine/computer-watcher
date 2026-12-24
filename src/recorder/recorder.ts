@@ -30,7 +30,7 @@ import { familyRoots, type FamilyMeasure } from '../core/disk/families';
 import { measureFamilies, readFamiliesFile, writeFamiliesFile } from '../core/disk/measure';
 import { MarginBuffer, SNOOZE_MS, alertText, conditionHeld, forecast, stepAlert, type AlertState, type Forecast } from '../core/forecast/forecast';
 import { readSnooze, writeSnooze } from '../core/forecast/snooze';
-import { historyBackups, openHistoryDb } from '../core/history/db';
+import { historyBackups, openHistoryDb, rollback } from '../core/history/db';
 import {
   detectGap, insertEvent, lastDiskLowByMount, lastEventTs, lastSampleTs, parseEarlyoom, parseJournalLine, ruleEventsSince, shouldRecordPressure, shouldRecordTmpfs, takeAppEvents, lastSystemRunTs, lastUpdates,
   type TmpfsAlertState,
@@ -210,7 +210,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const readOpts = () => ({ wantCwd, cmdlineCache, cwdCache: { entries: cwdEntries, now: now(), maxAgeMs: CWD_MAX_AGE_MS } });
   // Outils Claude détachés : rangés dans Claude (seuls les outils de dev ont leur dossier de travail lu ici, sauf projet protégé).
   const claudeConfigDirs = claudeDirs();
-  const loadedInitial = loadConfig(deps.configDir);
+  const loadedInitial = loadConfig(deps.configDir, { write: false });
+  /** Config illisible ou invalide : dit dans l'état du service (Réglages) et le journal, jamais corrigé ici. */
+  let configWarning = loadedInitial.warning;
+  let dbWarning: string | null = null;
   const initial = loadedInitial.config;
   let cfg: RecorderConfig = initial.recorder;
   let alertsCfg: AlertsConfig = initial.alerts;
@@ -789,7 +792,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
       db = opened.db;
       writer = new HistoryWriter(db);
-      st.warning = opened.warning;
+      dbWarning = opened.warning;
+      st.warning = configWarning ?? dbWarning;
+      if (configWarning) log(configWarning);
       if (opened.warning) log(opened.warning);
       if (opened.recreated) {
         insertEvent(db, now(), 'gap', null, { reason: 'base illisible, recréée', backup: opened.recreated });
@@ -799,7 +804,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const last = lastSampleTs(db);
       const current = Math.floor(now() / M) * M;
       // reprend à la minute du dernier échantillon (l'agrégation est idempotente) ; les échantillons plus vieux que detailHours sont déjà purgés
-      lastMinute = last === null ? current : Math.max(Math.floor(last / M) * M, current - cfg.detailHours * 3600_000);
+      // dernier échantillon daté dans le futur (horloge reculée depuis) : on reprend à maintenant
+      lastMinute = last === null ? current : last > now() ? current - M : Math.max(Math.floor(last / M) * M, current - cfg.detailHours * 3600_000);
       lastHour = Math.floor(lastMinute / H) * H;
       lastPressureTs = lastEventTs(db, 'pressure');
       tmpfs = { lastTs: lastEventTs(db, 'tmpfs'), armed: false, belowSince: null };
@@ -842,7 +848,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           claudeDirs: claudeConfigDirs,
         });
         const cpuPercent = procs.reduce((s, p) => s + p.cpuPercent, 0) / ncpu;
-        writer.writeTick({ ts, system, cpuPercent, groups, procs }, cfg);
+        try {
+          writer.writeTick({ ts, system, cpuPercent, groups, procs }, cfg);
+        } catch (e) {
+          // historique impossible à écrire (disque plein…) : la prévision, le plafond et les règles protègent quand même la
+          // machine, avec les mesures en mémoire ; chacun a son propre try
+          runForecast(db, ts, system);
+          runAntigel(db, ts, procs, groups, system);
+          runRules(db, ts, tickMono, groups, procs, system, cpuPercent, pressure);
+          throw e;
+        }
         // alerte « Pression mémoire » : même signal que la règle (la colonne d'historique reste la PSI some de la machine)
         if (pressure && shouldRecordPressure(pressure.percent, lastPressureTs, ts)) {
           const detail = { psi: pressure.percent, scope: pressure.scope };
@@ -919,6 +934,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       });
       step('agrégation', () => {
         const current = Math.floor(t / M) * M;
+        // horloge reculée (heure matérielle locale corrigée par NTP après le démarrage) : sans cela, plus rien ne serait agrégé
+        // avant d'avoir rattrapé l'ancienne heure
+        if (lastMinute > current) {
+          lastMinute = current - M;
+          lastHour = Math.floor(lastMinute / H) * H;
+        }
         while (lastMinute < current) {
           aggregateMinute(d, lastMinute);
           lastMinute += M;
@@ -940,7 +961,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           for (const e of taken.events) insertEvent(d, e.ts, e.type, e.groupKey, e.detail);
           d.exec('COMMIT');
         } catch (e) {
-          d.exec('ROLLBACK');
+          rollback(d);
           throw e;
         }
         taken.ack();
@@ -990,8 +1011,21 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     },
 
     reloadConfig() {
-      const loaded = loadConfig(deps.configDir);
+      const loaded = loadConfig(deps.configDir, { write: false });
+      if (loaded.warning !== configWarning) {
+        configWarning = loaded.warning;
+        if (configWarning) log(`${configWarning} ; règles et plafond éteints en attendant, autres réglages gardés`);
+        st.warning = configWarning ?? dbWarning;
+        writeStatus();
+      }
       const c = loaded.config;
+      // fichier abîmé (virgule de trop…) : règles et plafond éteints (repli), le reste garde ses dernières valeurs valides,
+      // liste protégée comprise
+      if (loaded.invalid) {
+        rulesCfg = c.rules;
+        antigelCfg = c.antigel;
+        return;
+      }
       cfg = c.recorder;
       alertsCfg = c.alerts;
       if (JSON.stringify(c.classify.overrides) !== JSON.stringify(overrides) || c.classify.detectPorts !== detectPorts) decisions.clear();

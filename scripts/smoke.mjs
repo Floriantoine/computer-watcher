@@ -27,6 +27,17 @@ try {
     await win.waitForSelector('table.tree, .subgroup', { timeout: 5000 });
     await win.screenshot({ path: 'smoke-detail.png' });
   }
+  // Processus d'affichage tué (comme par earlyoom) : la fenêtre se recharge toute seule (lu par le main : la page de Playwright est morte avec lui)
+  await app.evaluate(({ BrowserWindow }) => process.kill(BrowserWindow.getAllWindows()[0].webContents.getOSProcessId(), 'SIGKILL'));
+  const back = () => app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0].webContents;
+    return !w.isCrashed() && !w.isLoading() && w.executeJavaScript('!!document.querySelector(\'[data-testid="snapshot-ready"]\')');
+  }).catch(() => false);
+  await new Promise((r) => setTimeout(r, 500));
+  let ok = false;
+  for (let i = 0; i < 40 && !(ok = await back()); i++) await new Promise((r) => setTimeout(r, 250));
+  if (!ok) throw new Error('fenêtre restée vide après la mort du processus d’affichage');
+  console.log('SMOKE RECHARGEMENT OK');
 } finally {
   // Fermer la fenêtre la garderait dans la barre des tâches : quitter explicitement.
   await app.evaluate(({ app }) => app.quit()).catch(() => {});

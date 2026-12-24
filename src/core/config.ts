@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { xdgHome } from './paths';
 import { appDir } from './appDirs';
@@ -134,7 +134,14 @@ export function saveConfig(dir: string, config: Config): void {
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `${FILE}.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n');
-  renameSync(tmp, join(dir, FILE));
+  const file = join(dir, FILE);
+  try {
+    accessSync(file, fsConstants.R_OK);
+  } catch (e) {
+    // présent mais illisible (droits) : ses réglages n'ont pas pu être repris, gardé de côté plutôt qu'écrasé
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') renameSync(file, `${file}.bak`);
+  }
+  renameSync(tmp, file);
 }
 
 /** `ruleIssues` : présent seulement si des règles du fichier sont refusées (ignorées seules, fichier non modifié). */
@@ -148,7 +155,20 @@ const fallbackConfig = (): Config => ({
   antigel: { enabled: false, reserveMB: null, budgets: {} },
 });
 
-export function loadConfig(dir: string): { config: Config; warning: string | null; ruleIssues?: RuleIssue[] } {
+export interface LoadedConfig {
+  config: Config;
+  warning: string | null;
+  ruleIssues?: RuleIssue[];
+  /** Fichier présent mais illisible ou invalide : `config` est la config de repli. */
+  invalid?: true;
+}
+
+/**
+ * `write: false` (service) : ne crée, ne renomme et ne réécrit jamais rien. L'app seule met un fichier invalide de côté,
+ * parce qu'elle seule peut le dire à l'utilisateur.
+ */
+export function loadConfig(dir: string, o: { write?: boolean } = {}): LoadedConfig {
+  const write = o.write !== false;
   const file = join(dir, FILE);
   let text: string;
   try {
@@ -156,6 +176,7 @@ export function loadConfig(dir: string): { config: Config; warning: string | nul
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
+      if (!write) return { config: structuredClone(DEFAULT_CONFIG), warning: null };
       try {
         saveConfig(dir, DEFAULT_CONFIG);
         return { config: structuredClone(DEFAULT_CONFIG), warning: null };
@@ -164,7 +185,7 @@ export function loadConfig(dir: string): { config: Config; warning: string | nul
         return { config: structuredClone(DEFAULT_CONFIG), warning: `Impossible d'écrire la configuration (${saveCode}) : valeurs par défaut utilisées` };
       }
     }
-    return { config: fallbackConfig(), warning: `config.json illisible (${code}) : valeurs par défaut utilisées (règles automatiques éteintes), fichier non modifié` };
+    return { config: fallbackConfig(), warning: `config.json illisible (${code}) : valeurs par défaut utilisées (règles automatiques éteintes), fichier non modifié`, invalid: true };
   }
   let parsed: unknown;
   try {
@@ -174,13 +195,14 @@ export function loadConfig(dir: string): { config: Config; warning: string | nul
   }
   const checked = validateConfigDetailed(parsed);
   if (checked) return checked.ruleIssues.length ? { config: checked.config, warning: null, ruleIssues: checked.ruleIssues } : { config: checked.config, warning: null };
+  if (!write) return { config: fallbackConfig(), warning: 'config.json invalide : ouvre l’app pour le remettre en état', invalid: true };
   try {
     renameSync(file, `${file}.bak`);
     const fallback = fallbackConfig();
     saveConfig(dir, fallback);
-    return { config: fallback, warning: 'config.json invalide : sauvegardé en config.json.bak, valeurs par défaut restaurées (règles automatiques éteintes)' };
+    return { config: fallback, warning: 'config.json invalide : sauvegardé en config.json.bak, valeurs par défaut restaurées (règles automatiques éteintes)', invalid: true };
   } catch (e) {
     const errCode = (e as NodeJS.ErrnoException).code;
-    return { config: fallbackConfig(), warning: `Impossible d'écrire la configuration (${errCode}) : valeurs par défaut utilisées` };
+    return { config: fallbackConfig(), warning: `Impossible d'écrire la configuration (${errCode}) : valeurs par défaut utilisées`, invalid: true };
   }
 }

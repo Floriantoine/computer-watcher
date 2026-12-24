@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { RULE_TEMPLATES, validateRulesDetailed } from '../../core/rules/config';
 import type { Rule } from '../../core/rules/types';
 import { checkRulesTransition } from '../../core/rules/config';
-import { formToRule, newRuleFrom, ruleSummary, ruleToForm, statsLabel, withRecommended, withRule, withoutRule, withRuleMode, type RuleForm } from './rulesForm';
+import { draftBase, formToRule, newRuleFrom, ruleSummary, ruleToForm, statsLabel, withRecommended, withRule, withoutRule, withRuleMode, type RuleForm } from './rulesForm';
 
 const base = { id: 'r-a', createdAt: 5, enabled: true, mode: 'simulate' as const };
 const templates: Rule[] = RULE_TEMPLATES.map((t, i) => ({ ...t, id: `t-${i}`, createdAt: 0 }));
@@ -163,4 +163,10 @@ describe('modifications de la config', () => {
     expect(twice.added).toBe(0);
     expect(twice.config.rules).toEqual(once.config.rules);
   });
+});
+
+test('règle éteinte ou passée en Simulation pendant que son éditeur est ouvert : l’enregistrement ne la rallume pas', () => {
+  const opened = { id: 'r-1', createdAt: 5, enabled: true, mode: 'active' as const };
+  expect(draftBase(opened, [{ id: 'r-1', enabled: false, mode: 'simulate' }])).toEqual({ ...opened, enabled: false, mode: 'simulate' });
+  expect(draftBase(opened, [{ id: 'r-2', enabled: false, mode: 'simulate' }])).toBe(opened);
 });

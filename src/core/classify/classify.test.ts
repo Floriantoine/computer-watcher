@@ -218,6 +218,20 @@ describe('classifyGroups', () => {
     expect(r.categories).toEqual(['front']);
   });
 
+  it('même outil, autre application d’un monorepo (dossier ou arguments) : pas de doublon ; relancé sur un autre port : doublon', () => {
+    const dup = (a: [string, string | null], b: [string, string | null]) => {
+      const [x, y] = [a, b].map(([cmdline, cwd], i) => proc(cmdline.split(' ')[0]!, cmdline, { cwd, ageSec: 100 - i }));
+      const g = group('project:/x', 'project', [node(x!), node(y!)]);
+      return classifyGroups([g], ctx()).get(g.id)!.instances.filter((i) => i.duplicate).length;
+    };
+    const vite = 'node /x/node_modules/.bin/vite';
+    expect(dup([vite, '/x/apps/web'], [vite, '/x/apps/admin'])).toBe(0);
+    expect(dup(['java -jar facturation.jar', '/x'], ['java -jar courriel.jar', '/x'])).toBe(0);
+    expect(dup(['celery -A app worker', '/x'], ['celery -A app beat', '/x'])).toBe(0);
+    expect(dup([vite, '/x/apps/web'], [`${vite} --port 5174`, '/x/apps/web'])).toBe(1);
+    expect(dup(['node /x/node_modules/.bin/vite', '/x'], ['node node_modules/.bin/vite --port=5174', '/x'])).toBe(1);
+  });
+
   it('deux back différents du même projet (commandes différentes) : pas de doublon', () => {
     const api = proc('node', 'node /x/node_modules/.bin/nest start', { ageSec: 500 });
     const other = proc('node', 'node /x/node_modules/.bin/tsx watch src/server.ts', { ageSec: 10 });

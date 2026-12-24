@@ -48,3 +48,20 @@ export function signatureOf(
   if (!reduced || /^\d+$/.test(reduced)) return bin;
   return SCRIPT_LIKE.some((re) => re.test(reduced)) ? `${bin} ${reduced}` : bin;
 }
+
+const PORT_OPTION = /^(?:-p|-P|--port)$/;
+
+/**
+ * Ce qui distingue deux lancements de la même commande : dossier de travail et arguments (chemins réduits à leur nom, port
+ * retiré : relancé sur le port suivant, c'est bien un doublon). `apps/web` et `apps/admin`, ou `a.jar` et `b.jar` : non.
+ */
+export function duplicateKey(p: { cwd: string | null; cmdline: string }): string {
+  const out: string[] = [];
+  const args = splitArgs(p.cmdline).slice(1);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (PORT_OPTION.test(a)) i++;
+    else if (!/^--port=/.test(a)) out.push((a.startsWith('-') ? a : baseName(a)).replace(/:\d+$/, ''));
+  }
+  return `${p.cwd ?? ''}|${out.join(' ')}`;
+}

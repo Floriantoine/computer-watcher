@@ -54,6 +54,27 @@ test('fichier illisible → défauts et avertissement, sans écraser le fichier'
   expect(existsSync(join(dir, 'config.json.bak'))).toBe(false);
 });
 
+test('fichier illisible, puis un enregistrement : l’original est gardé en .bak, jamais écrasé', () => {
+  if (process.getuid?.() === 0) return; // root lit tout
+  const dir = tmp();
+  writeFileSync(join(dir, 'config.json'), '{"protected":["postgres"]}');
+  chmodSync(join(dir, 'config.json'), 0o000);
+  saveConfig(dir, loadConfig(dir).config);
+  chmodSync(join(dir, 'config.json.bak'), 0o600);
+  expect(readFileSync(join(dir, 'config.json.bak'), 'utf8')).toBe('{"protected":["postgres"]}');
+  expect(loadConfig(dir).warning).toBeNull();
+});
+
+test('lecture seule (service) : fichier absent ou invalide → rien n’est créé, renommé ni réécrit', () => {
+  const dir = tmp();
+  expect(loadConfig(dir, { write: false })).toEqual({ config: DEFAULT_CONFIG, warning: null });
+  expect(readdirSync(dir)).toEqual([]);
+  writeFileSync(join(dir, 'config.json'), '{ pas du json');
+  expect(loadConfig(dir, { write: false })).toMatchObject({ invalid: true, warning: expect.stringContaining('invalide') });
+  expect(readdirSync(dir)).toEqual(['config.json']);
+  expect(readFileSync(join(dir, 'config.json'), 'utf8')).toBe('{ pas du json');
+});
+
 test('écriture atomique : aucun fichier temporaire ne reste', () => {
   const dir = tmp();
   saveConfig(dir, DEFAULT_CONFIG);

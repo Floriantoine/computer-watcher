@@ -28,7 +28,7 @@ test('règle « inactif depuis T » : un serveur au frigo (0 % de CPU) n’est p
   const me = proc('node', 'node /x/out/main/recorder.js', { pid: 900, ppid: 500 });
   const srv = proc('node', 'node /home/u/demo/server.js', { pid: 700, ppid: 500, startTicks: 7000, rssKB: 500_000, ageSec: 7200 });
   const srvNode: ProcNode = node(srv);
-  const g: Group = group('project:/home/u/demo', 'project', [srvNode]);
+  const g: Group = { ...group('project:/home/u/demo', 'project', [srvNode]), projectDir: '/home/u/demo' };
   g.label = 'demo';
   const svc = group('command:systemd', 'command', [node(sysd, node(me))]);
   const all: ProcInfo[] = [srv];

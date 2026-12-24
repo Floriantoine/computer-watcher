@@ -78,6 +78,15 @@ const intIn = (raw: string, [lo, hi]: readonly [number, number]): number | null 
   return n >= lo && n <= hi ? n : null;
 };
 
+/**
+ * Base d'un brouillon à l'enregistrement : `enabled` et `mode` viennent de la règle telle qu'elle est maintenant, pas de la
+ * copie prise à l'ouverture de l'éditeur (la liste reste utilisable : une règle éteinte entre-temps ne se rallume pas).
+ */
+export function draftBase<T extends { id: string; enabled: boolean; mode: RuleMode }>(opened: T, list: readonly { id: string; enabled: boolean; mode: RuleMode }[]): T {
+  const now = list.find((r) => r.id === opened.id);
+  return now ? { ...opened, enabled: now.enabled, mode: now.mode } : opened;
+}
+
 export function formToRule(f: RuleForm, base: { id: string; createdAt: number; enabled: boolean; mode: RuleMode }): { rule?: Rule; errors: RuleErrors } {
   const errors: RuleErrors = {};
   const name = f.name.trim();

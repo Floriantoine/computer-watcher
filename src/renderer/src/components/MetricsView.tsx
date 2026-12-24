@@ -29,6 +29,8 @@ interface Props {
   at?: number;
   canOpen: (key: string) => boolean;
   onOpenGroup: (key: string) => void;
+  /** Config changée par le main (enregistrement activé d'ici) : à relire, sinon le prochain réglage renverrait l'ancienne. */
+  onConfigChanged?: () => void;
   /** Lien vers une section des Réglages (ex. Alertes). */
   onOpenSettings?: (section: SettingsSection) => void;
   /** Panneau « Ports ouverts » (sous les alertes) ; absent sans `onFreePort`. */
@@ -83,7 +85,7 @@ interface SysChart {
 
 const NO_PIDS = new Set<number>();
 
-export function MetricsView({ at, canOpen, onOpenGroup, onOpenSettings, openPorts, antigel, pendingPids = NO_PIDS, onFreePort, onOpenPortGroup, swapMinMB = 100, onStopSleeping, onStopSwapRow, onSetSwapMinMB, onOpenTmp }: Props) {
+export function MetricsView({ at, canOpen, onOpenGroup, onConfigChanged, onOpenSettings, openPorts, antigel, pendingPids = NO_PIDS, onFreePort, onOpenPortGroup, swapMinMB = 100, onStopSleeping, onStopSwapRow, onSetSwapMinMB, onOpenTmp }: Props) {
   const [preset, setPreset] = useState<RangePreset>(() => presetFor(at));
   const z = useChartZoom(PRESET_MS[preset]);
   const { zoom, view, setZoom } = z;
@@ -217,7 +219,10 @@ export function MetricsView({ at, canOpen, onOpenGroup, onOpenSettings, openPort
         onEnable={() => {
           setEnableError(null);
           window.procWatch.recorder.setEnabled(true).then(
-            () => setStatusGen((n) => n + 1),
+            () => {
+              setStatusGen((n) => n + 1);
+              onConfigChanged?.();
+            },
             (e: unknown) => setEnableError(`Activation impossible : ${ipcErrorMessage(e)}`),
           );
         }}

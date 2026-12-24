@@ -457,14 +457,18 @@ export function queryProcTree(db: DatabaseSync, groupKey: string, ts: number, o:
 /** Seuil d'activité : un échantillon à ≥ 1 % de CPU suffit à rendre un processus actif. */
 export const ACTIVE_CPU_PERCENT = 1;
 
+/** Mesures dans une minute au plus (une par seconde, bornes comprises) : une seule au seuil donne au moins seuil / 61 de moyenne. */
+const MINUTE_SAMPLES_MAX = 61;
+
 /** Fenêtre lue dans la table détaillée par queryInactive (30 min) ; avant, les agrégats par minute (12 fois moins de lignes) : < 20 ms pour 200 processus inactifs sur 24 h. */
 export const INACTIVE_DETAIL_MS = 30 * M;
 
 /**
  * Pour « inactives depuis T » : renvoie les clés `${pid}:${startTicks}` des cibles **actives**, c'est-à-dire avec au moins
  * un échantillon CPU ≥ 1 % depuis `since`. Les 30 dernières minutes (au plus la rétention détaillée) sont lues dans
- * `proc_samples` ; la partie plus ancienne dans `proc_minute` (moyenne par minute ≥ 1 % : un pic plus court peut
- * échapper), depuis la minute entamée à `since`. Une cible jamais enregistrée (sous les seuils) n'est jamais active.
+ * `proc_samples` ; la partie plus ancienne dans `proc_minute`, depuis la minute entamée à `since` : une minute dont la
+ * moyenne est sous le seuil mais pas nulle est vérifiée dans le détail (une page servie par minute, 8 % sur une mesure de
+ * 5 s, ne fait que 0,7 % de moyenne) ; une fois le détail purgé, seule la moyenne compte. Une cible jamais enregistrée (sous les seuils) n'est jamais active.
  * Par cible : clé unique (pid, start_ticks) puis parcours de la clé primaire (proc_id, ts) arrêté au premier échantillon actif.
  */
 export function queryInactive(
@@ -476,7 +480,12 @@ export function queryInactive(
   const detailFrom = Math.max(since, split);
   const findProc = db.prepare('SELECT id FROM procs WHERE pid = ? AND start_ticks = ?');
   const detail = db.prepare('SELECT 1 FROM proc_samples WHERE proc_id = ? AND ts >= ? AND cpu_percent >= ? LIMIT 1');
-  const minute = since < split ? db.prepare('SELECT 1 FROM proc_minute WHERE proc_id = ? AND ts >= ? AND ts < ? AND cpu_avg >= ? LIMIT 1') : null;
+  const minute = since < split
+    ? db.prepare(
+      `SELECT 1 FROM proc_minute m WHERE m.proc_id = ? AND m.ts >= ? AND m.ts < ? AND m.cpu_avg >= ? AND (m.cpu_avg >= ? OR EXISTS (
+         SELECT 1 FROM proc_samples s WHERE s.proc_id = m.proc_id AND s.ts >= m.ts AND s.ts < m.ts + ${M} AND s.cpu_percent >= ?)) LIMIT 1`,
+    )
+    : null;
   // La ligne minute couvre [ts, ts + 1 min) : la minute entamée à `since` compte.
   const minuteFrom = Math.floor(since / M) * M;
   for (const t of targets) {
@@ -484,7 +493,7 @@ export function queryInactive(
     if (active.has(key)) continue;
     const row = findProc.get(t.pid, t.startTicks) as { id: number } | undefined;
     if (!row) continue;
-    if (detail.get(row.id, detailFrom, activeCpuPercent) || minute?.get(row.id, minuteFrom, split, activeCpuPercent)) active.add(key);
+    if (detail.get(row.id, detailFrom, activeCpuPercent) || minute?.get(row.id, minuteFrom, split, activeCpuPercent / MINUTE_SAMPLES_MAX, activeCpuPercent, activeCpuPercent)) active.add(key);
   }
   return active;
 }

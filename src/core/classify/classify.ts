@@ -6,7 +6,7 @@ import type { CommandMatch } from './match';
 import { categoryForPorts } from './portRules';
 import type { PackageHints } from './packageJson';
 import { classifyByName, matchCommand } from './rules';
-import { signatureOf } from './signature';
+import { duplicateKey, signatureOf } from './signature';
 
 export interface DecideInput {
   overrideKey: string; overrides: Record<string, Category>;
@@ -95,6 +95,7 @@ function classifyGroup(group: Group, ctx: ClassifyContext, hasInstanceBelow: (pi
   const projectRoot = group.kind === 'project' && group.id.startsWith(PROJECT_PREFIX) ? group.id.slice(PROJECT_PREFIX.length) : null;
   const split = splitInstances(group, hasInstanceBelow);
   const launched = group.launchedByClaude?.length ? new Set(group.launchedByClaude) : null;
+  const sameAs = new Map<string, string>();
   const instances: InstanceSummary[] = split.instances.map(({ root, procs }) => {
     const rp = root.proc;
     const portSet = new Set<number>();
@@ -124,20 +125,21 @@ function classifyGroup(group: Group, ctx: ClassifyContext, hasInstanceBelow: (pi
       signature: dec.signature, label: dec.label, rootPid: rp.pid, rootStartTicks: rp.startTicks,
       pids: procs.map((p) => p.pid), ports, ageSec: rp.ageSec, rssKB, swapKB, cpuPercent, duplicate: false, protected: prot,
     };
+    sameAs.set(inst.key, duplicateKey(rp));
     // Racine sortie d'une session Claude (voir buildGroups, règle 1) : étiquette « lancé par Claude ».
     if (launched?.has(rp.pid)) inst.launchedBy = 'claude';
     return inst;
   });
 
-  // Doublons : dans un même projet, même catégorie parmi front/back/worker/db ET même commande (signature)
-  // → toutes sauf la plus ancienne. Une API et un worker, ou deux apps d'un monorepo, ne sont pas des doublons.
+  // Doublons : dans un même projet, même catégorie parmi front/back/worker/db ET même commande (signature, arguments et
+  // dossier de travail ; le port ne compte pas) → toutes sauf la plus ancienne. Une API et un worker, ou deux apps d'un monorepo, ne sont pas des doublons.
   // Seules les instances reconnues (correction, commande, port) comptent : une catégorie déduite du package.json
   // (script annexe, outil inconnu) ne doit jamais faire désigner un vrai serveur comme doublon.
   if (projectRoot !== null) {
     const byCat = new Map<string, InstanceSummary[]>();
     for (const i of instances) {
       if (!DUPLICATE_CATEGORIES.has(i.category) || !DUPLICATE_SOURCES.has(i.source)) continue;
-      const k = `${i.category}|${i.signature}`;
+      const k = `${i.category}|${i.signature}|${sameAs.get(i.key)}`;
       const list = byCat.get(k) ?? [];
       list.push(i);
       byCat.set(k, list);

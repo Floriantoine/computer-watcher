@@ -92,7 +92,13 @@ export function createRuleRunner(deps: RuleRunnerDeps): { run(decisions: readonl
 
   const record = (type: 'rule_action' | 'rule_dry_run', groupKey: string | null, detail: Record<string, unknown>, notify: boolean) => {
     const ts = deps.now();
-    const id = insertEvent(deps.db, ts, type, groupKey, detail);
+    let id = 0;
+    try {
+      id = insertEvent(deps.db, ts, type, groupKey, detail);
+    } catch (e) {
+      // événement perdu (disque plein) : le signal est déjà parti, la suite (SIGKILL après 5 s, notification) doit avoir lieu
+      deps.log(`règles: événement non enregistré : ${(e as Error).message}`);
+    }
     if (notify) deps.notify({ id, ts, type, groupKey, groupLabel: null, detail });
   };
 

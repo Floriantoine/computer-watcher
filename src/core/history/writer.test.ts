@@ -158,3 +158,14 @@ test('condensé en collision (même hash, autre texte) : nouvelle ligne cmdlines
   w.writeTick({ ts: 1000, system: sys, cpuPercent: 0, groups: [group('g', [a])], procs: [a] }, T);
   expect(db.prepare('SELECT c.id, c.text FROM procs p JOIN cmdlines c ON c.id = p.cmdline_id').all()).toEqual([{ id: 2, text: 'node x' }]);
 });
+
+test('écriture annulée : les ids donnés pendant la transaction sont oubliés, aucun processus n’hérite de l’historique d’un autre', () => {
+  const { db } = openHistoryDb(join(mkdtempSync(join(tmpdir(), 'pw-w-annule-')), 'm.db'));
+  const w = new HistoryWriter(db);
+  const p = (pid: number, name: string) => proc(pid, { name, cmdline: name, startTicks: pid, rssKB: 200_000 });
+  const tick = (ts: number, ...procs: ProcInfo[]) => w.writeTick({ ts, cpuPercent: 0, procs, system: sys, groups: [group('app:x', procs)] }, { procMinMemMB: 50, procMinCpuPercent: 1, groupMinMemMB: 20 });
+  db.exec("CREATE TRIGGER plein BEFORE INSERT ON proc_samples WHEN NEW.ts = 1000 BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END");
+  expect(() => tick(1000, p(1, 'firefox'))).toThrow('database or disk is full');
+  tick(2000, p(2, 'blender'), p(1, 'firefox'));
+  expect(db.prepare('SELECT p.name, s.ts FROM proc_samples s JOIN procs p ON p.id = s.proc_id ORDER BY p.name').all()).toEqual([{ name: 'blender', ts: 2000 }, { name: 'firefox', ts: 2000 }]);
+});

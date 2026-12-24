@@ -1,6 +1,6 @@
 // Règles automatiques dans le service : faux /proc, faux kill (espion), faux notificateur, horloge simulée.
 // Aucun vrai signal : `kill` est un vi.fn().
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -65,7 +65,7 @@ function setup(o: { rules?: RulesConfig; protectedNames?: string[]; protectedPro
       rec.tick();
     }
   };
-  return { rec, kill, notify, timers, logs, events, run, writeCfg };
+  return { rec, base, kill, notify, timers, logs, events, run, writeCfg };
 }
 
 test('Simulation : 6 min de ticks → 1 rule_dry_run, kill jamais appelé ; 5 min plus tard → 2ᵉ événement', () => {
@@ -174,4 +174,42 @@ test('next-server dans un dossier de projet protégé : jamais visé par le mote
   s.run(6 * 60_000);
   expect(s.events()).toEqual([]);
   expect(s.kill).not.toHaveBeenCalled();
+});
+
+test('historique impossible à écrire (disque plein) : la règle arrête quand même sa cible, SIGKILL compris, et la vraie erreur est dite', () => {
+  const s = setup({ rules: { enabled: true, list: [vitestRule({ mode: 'active' })] } });
+  s.rec.start();
+  // comme SQLite quand le disque est plein : l'écriture lève et la transaction est déjà annulée
+  const w = new DatabaseSync(join(s.base, 'data', 'metrics.db'));
+  for (const t of ['system_samples', 'events']) w.exec(`CREATE TRIGGER plein_${t} BEFORE INSERT ON ${t} BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END`);
+  w.close();
+  s.run(6 * 60_000);
+  expect(s.kill.mock.calls.map((c) => c.slice(0, 2))).toEqual([[700, 'SIGTERM']]);
+  expect(s.timers).toHaveLength(1);
+  expect(s.notify).toHaveBeenCalled();
+  expect(s.rec.status().jobErrors?.tick).toBe('tick: database or disk is full');
+  expect(s.events()).toEqual([]);
+  s.rec.stop();
+});
+
+test('config.json abîmé pendant que le service tourne : règles éteintes, fichier intact, dit une fois ; réparé : règles rallumées, avertissement retiré', () => {
+  const s = setup({ rules: { enabled: true, list: [vitestRule({ mode: 'active' })] } });
+  const file = join(s.base, 'cfg', 'config.json');
+  const good = readFileSync(file, 'utf8');
+  s.rec.start();
+  writeFileSync(file, `${good},`);
+  s.rec.reloadConfig();
+  s.rec.reloadConfig();
+  expect(readFileSync(file, 'utf8')).toBe(`${good},`);
+  expect(readdirSync(join(s.base, 'cfg'))).toEqual(['config.json']);
+  expect(s.rec.status().warning).toContain('config.json invalide');
+  expect(s.logs.filter((l) => l.includes('config.json invalide'))).toHaveLength(1);
+  s.run(6 * 60_000);
+  expect(s.kill).not.toHaveBeenCalled();
+  writeFileSync(file, good);
+  s.rec.reloadConfig();
+  expect(s.rec.status().warning).toBeNull();
+  s.run(6 * 60_000);
+  expect(s.kill).toHaveBeenCalledWith(700, 'SIGTERM');
+  s.rec.stop();
 });
