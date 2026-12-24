@@ -70,28 +70,36 @@ const setupDeps = (s: ReturnType<typeof setup>): MineDeps => ({
   git: null, dirUser: () => null, mountinfo: () => '', confirm: async () => 'cancel', removed: () => {}, now: Date.now,
 });
 
-test('projets : une seule analyse partagée, tailles suivies quand l’arbre change, refaite si elle est vieille', async () => {
+test('projets : une seule analyse partagée, tailles suivies quand l’arbre change, refaite si elle est vieille ou si les dossiers changent', async () => {
   const s = setup();
   let kb = 500;
   let t = 0;
   let runs = 0;
+  let roots = [s.at('Dev')];
   const node = (path: string, sizeKB: number, children: SunNode[] = []): SunNode => ({ name: 'x', path, sizeKB, children });
   const mine = createMine({
-    ...setupDeps(s), now: () => t, projectRoots: () => (runs++, [s.at('Dev')]),
-    tree: () => node(s.home, 9000, [node(s.at('Dev'), 9000, [node(s.at('Dev/seul'), kb), node(s.at('Dev/copie'), 300)])]),
+    ...setupDeps(s), now: () => t, projectRoots: () => roots,
+    // « copie » n'a pas de nœud : mesurée une fois par analyse
+    du: async (paths) => (runs++, new Map(paths.map((p) => [p, 300]))),
+    tree: () => node(s.home, 9000, [node(s.at('Dev'), 9000, [node(s.at('Dev/seul'), kb)])]),
   });
   const [a, b] = await Promise.all([mine.projects(), mine.projects()]);
   expect(a).toBe(b);
   expect(a.items.map((p) => [p.name, p.sizeKB])).toEqual([['seul', 500], ['copie', 300]]);
-  const once = runs;
+  expect(runs).toBe(1);
   kb = 100;
   mine.resized();
   expect((await mine.projects()).items.map((p) => [p.name, p.sizeKB])).toEqual([['copie', 300], ['seul', 100]]);
-  expect(runs).toBe(once);
+  expect(runs).toBe(1);
   t = 11 * 60_000;
   mine.resized();
   await mine.projects();
-  expect(runs).toBeGreaterThan(once);
+  expect(runs).toBe(2);
+  roots = [];
+  expect((await mine.projects()).items).toEqual([]);
+  roots = [s.at('Dev')];
+  expect((await mine.projects()).items).toHaveLength(2);
+  expect(runs).toBe(3);
 });
 
 describe('retrait', () => {

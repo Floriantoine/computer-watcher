@@ -77,8 +77,8 @@ export function DiskBySize({ path, rev, busy, familyOf, onEnter, onRemove }: {
 }
 
 const FIRST = 8;
-/** Projets : taille, ancienneté, et ce qui n'existe peut-être qu'ici. */
-export function DiskProjects({ rev, busy, onEnter, onRemove, onOpenSettings }: { rev: number; busy: boolean; onEnter: (p: string) => void; onRemove: (p: string) => void; onOpenSettings?: () => void }) {
+/** Projets : taille, ancienneté, et ce qui n'existe peut-être qu'ici. Aucun projet : pas de section (choix dans les Réglages). */
+export function DiskProjects({ rev, busy, onEnter, onRemove }: { rev: number; busy: boolean; onEnter: (p: string) => void; onRemove: (p: string) => void }) {
   const [view, setView] = useState<ProjectsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sort, setSort] = useState<ProjectSort>('size');
@@ -91,6 +91,7 @@ export function DiskProjects({ rev, busy, onEnter, onRemove, onOpenSettings }: {
       (e: unknown) => latest.isLatest(req) && setError(ipcErrorMessage(e)),
     );
   }, [rev, latest]);
+  if (view && !view.items.length && !error) return null;
   const items = view ? sortProjects(view.items, sort) : [];
   const top = Math.max(1, ...items.map((i) => i.sizeKB ?? 0));
   const row = (i: ProjectItem) => (
@@ -107,11 +108,7 @@ export function DiskProjects({ rev, busy, onEnter, onRemove, onOpenSettings }: {
           <button className={sort === 'age' ? 'active' : ''} aria-pressed={sort === 'age'} data-testid="disk-projects-age" onClick={() => setSort('age')}>Les plus vieux</button>
         </div>
       </div>
-      {error ? <div className="chart-empty small" role="alert">{error}</div> : !view ? <div className="chart-empty small">Analyse des projets…</div> : !items.length ? (
-        <div className="chart-empty small">
-          Aucun dossier de projets.{onOpenSettings && <> <button className="crumb-link" onClick={onOpenSettings}>En choisir un</button></>}
-        </div>
-      ) : (
+      {error ? <div className="chart-empty small" role="alert">{error}</div> : !view ? <div className="chart-empty small">Analyse des projets…</div> : (
         <>
           <ul className="size-list">{(open ? items : items.slice(0, FIRST)).map(row)}</ul>
           {!open && items.length > FIRST && <button className="crumb-link size-all" data-testid="disk-projects-more" onClick={() => setOpen(true)}>Voir les {items.length - FIRST} autres</button>}

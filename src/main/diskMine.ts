@@ -200,6 +200,8 @@ export function createMine(d: MineDeps) {
   let projects: ProjectsView | null = null;
   /** Avance quand la liste des projets est oubliée : une analyse commencée avant n'est pas gardée. */
   let gen = 0;
+  /** Dossiers de projets de la dernière demande : changés (Réglages, projet vu pour la première fois), la liste est refaite. */
+  let rootsKey = '';
   let pending: { gen: number; promise: Promise<ProjectsView> } | null = null;
   let busy = false;
   const guard = (p: string) => guardOf(p, d.roots());
@@ -284,6 +286,12 @@ export function createMine(d: MineDeps) {
       return list;
     },
     async projects(): Promise<ProjectsView> {
+      const key = d.projectRoots().join('\0');
+      if (key !== rootsKey) {
+        rootsKey = key;
+        gen++;
+        projects = null;
+      }
       if (projects) return projects;
       if (pending?.gen === gen) return pending.promise;
       const mine = { gen, promise: analyse(gen) };

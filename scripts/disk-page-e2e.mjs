@@ -443,6 +443,26 @@ try {
   }
   assert.equal((await kept(win2)).at, scan3.at);
 
+  // 13) personne n'a de dossier de projets : pas de section « Mes projets » ; choisi dans les réglages, elle revient seule
+  const projects = win2.locator('[data-testid="disk-projects"]');
+  const reopenWith = async (roots) => {
+    await win2.locator('[data-testid="tab-tmp"]').click();
+    // fondu de sortie fini : sinon la même page revient sans se recharger
+    await win2.locator('[data-testid="disk-page"]').waitFor({ state: 'detached', timeout: 10000 });
+    const st = await win2.evaluate(() => window.procWatch.getConfig());
+    await win2.evaluate((c) => window.procWatch.setConfig(c), { ...st.config, ui: { ...st.config.ui, diskProjectRoots: roots } });
+    await win2.locator('[data-testid="tab-disk"]').click();
+    await win2.locator('[data-testid="disk-by-size"]').waitFor({ timeout: 15000 });
+  };
+  await win2.locator('[data-testid="disk-project-row"]').first().waitFor({ timeout: 15000 });
+  const none = join(home, 'Musique');
+  await reopenWith([none]);
+  await projects.waitFor({ state: 'detached', timeout: 15000 });
+  await win2.locator('[data-testid="disk-extras-status"]', { hasText: none }).waitFor({ timeout: 15000 });
+  await shot(win2, 'disque-sans-projets');
+  await reopenWith([code]);
+  await win2.locator('[data-testid="disk-project-row"]').first().waitFor({ timeout: 15000 });
+
   console.log('DISK PAGE E2E OK');
 } finally {
   if (app) {

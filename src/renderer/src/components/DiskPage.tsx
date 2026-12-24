@@ -369,7 +369,7 @@ export function DiskPage({ onToast, onOpenSettings }: Props) {
             </>
           )}
         </section>
-        {tree && <DiskProjects rev={rev} busy={busy} onEnter={setCurrent} onRemove={remove} onOpenSettings={onOpenSettings} />}
+        {tree && <DiskProjects rev={rev} busy={busy} onEnter={setCurrent} onRemove={remove} />}
         </div>
 
         <section className="chart-panel disk-families" data-testid="disk-families">

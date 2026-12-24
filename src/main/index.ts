@@ -657,6 +657,8 @@ ipcMain.handle('config:set', (_e, next: unknown) => {
   if (valid.classify.detectPorts !== config.classify.detectPorts) portsAt = 0;
   const overridesChanged = JSON.stringify(valid.classify.overrides) !== JSON.stringify(config.classify.overrides);
   if (swapSettingsChanged(config, valid)) history.clearSwapCache();
+  const disk = (c: typeof config) => JSON.stringify([c.ui.diskProjectRoots, c.ui.diskInactiveDays]);
+  if (disk(valid) !== disk(config)) diskExtras.invalidate();
   config = valid;
   if (overridesChanged) overridesVersion++; // autre réglage : le cache de classement reste valable
   protection = compileProtection(config.protected, config.protectedProjects ?? []);
