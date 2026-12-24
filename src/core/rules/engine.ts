@@ -438,7 +438,9 @@ function candidatesFor(rule: Rule, input: EvalInput, groups: readonly Group[], s
       const minAgeSec = c.forHours * 3600;
       const cands: { cand: Candidate; targets: KillTarget[] }[] = [];
       for (const g of groups) {
-        if (g.kind !== 'project' && g.kind !== 'deleted') continue;
+        // une vraie racine de projet seulement : une appli Java lancée du menu (`java -jar`, dossier personnel comme dossier
+        // de travail) est classée « back » elle aussi, et serait arrêtée avec son travail non enregistré
+        if (g.kind === 'project' ? g.projectDir === undefined : g.kind !== 'deleted') continue;
         const insts = input.classification.get(g.id)?.instances ?? [];
         if (!insts.length) continue;
         const byPid = new Map(flattenGroup(g).map((p) => [p.pid, p]));
